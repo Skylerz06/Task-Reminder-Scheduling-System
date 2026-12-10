@@ -1,76 +1,76 @@
 #!/usr/bin/env bash
-# Create/reuse only a Scheduler group and one-time test schedule.
+# Create the Scheduler group and invoke the creator Lambda to schedule a reminder.
 set -euo pipefail
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<HELP
-Usage: bash scripts/$(basename -- "$0") [options]
-  --email GROUP_EMAIL   Required for SNS/Lambda/Scheduler; not needed for DynamoDB/API
-  --region REGION       us-east-1 or us-west-2 (default: us-east-1)
-  --prefix NAME         Resource prefix (default: task-reminder-dev)
-  --test-id ID          Stable test ID (default: smoke-001)
-  --delay-minutes N     Delay, 1-60 minutes (default: 1)
-  --help                Show help without calling AWS
+Usage: bash scripts/$(basename -- "$0") --email GROUP_EMAIL [options]
+  --subject TEXT      Optional email subject
+  --message TEXT      Optional email content
+  --delay-minutes N   Delay, 1-60 minutes (default: 1)
+  --region REGION     us-east-1 or us-west-2 (default: us-east-1)
+  --prefix NAME       Resource prefix (default: task-reminder)
+  --help              Show help
 
-Email test: setup_sns.sh -> confirm email -> setup_lambda.sh -> setup_scheduler.sh
-Independent setup: setup_dynamodb.sh and setup_apigateway.sh.
-Use the SAME region/prefix/email across steps. A NEW test ID requests a new test.
-Only use the group's own email. No IAM changes or automatic AWS cleanup.
+Each successful invocation creates a new reminder with an automatically generated ID.
+Omitted subject/message use the diagnostic reminder content.
 HELP
 }
 
 init_setup() {
   export AWS_PAGER=""
-  EMAIL="" REGION="us-east-1" PREFIX="task-reminder-dev" TEST_ID="smoke-001" DELAY=1
+  EMAIL="" REGION="us-east-1" PREFIX="task-reminder" DELAY=1 SUBJECT="" MESSAGE="" SUBJECT_SET=false MESSAGE_SET=false
   while (($#)); do
     case "$1" in
       --help|-h) usage; exit 0 ;;
-      --email|--region|--prefix|--test-id|--delay-minutes)
+      --email|--region|--prefix|--subject|--message|--delay-minutes)
         (($# >= 2)) || die "Missing value for $1"
         case "$1" in
           --email) EMAIL=$2 ;; --region) REGION=$2 ;; --prefix) PREFIX=$2 ;;
-          --test-id) TEST_ID=$2 ;; --delay-minutes) DELAY=$2 ;;
+          --subject) SUBJECT=$2; SUBJECT_SET=true ;; --message) MESSAGE=$2; MESSAGE_SET=true ;;
+          --delay-minutes) DELAY=$2 ;;
         esac
         shift 2 ;;
       *) die "Unknown argument: $1 (see --help)" ;;
     esac
   done
   [[ "$REGION" == us-east-1 || "$REGION" == us-west-2 ]] || die "Use us-east-1 or us-west-2."
-  if [[ "${REQUIRE_EMAIL:-true}" == true || -n "$EMAIL" ]]; then
-    [[ "$EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "Provide --email with the group's address."
-  fi
-  [[ "$PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]] || die "Prefix: 1-32 letters, digits, _ or -."
-  [[ "$TEST_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,15}$ ]] || die "Test ID: 1-16 letters, digits, _ or -."
+  [[ "$EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "Provide --email with the group's address."
+  [[ "$PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,22}$ ]] || die "Prefix must be 1-23 characters, start with a letter or digit, and contain only letters, digits, _ or -."
   [[ "$DELAY" =~ ^[0-9]{1,2}$ ]] || die "Delay must be 1-60 minutes."
   DELAY=$((10#$DELAY))
   ((DELAY >= 1 && DELAY <= 60)) || die "Delay must be 1-60 minutes."
   local tool
-  for tool in aws jq date mktemp; do
+  for tool in aws jq mktemp; do
     command -v "$tool" >/dev/null || die "Missing CloudShell tool: $tool"
   done
   TMP_BASE=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)
   WORK_DIR=$(mktemp -d "${TMP_BASE}/task-reminder.XXXXXXXX")
   trap cleanup_local EXIT
   trap 'printf "Setup stopped at line %s. Already-created AWS resources may remain; no rollback or IAM changes.\n" "$LINENO" >&2' ERR
+  if [[ "$SUBJECT_SET" == true ]]; then
+    [[ "$SUBJECT" != *[[:cntrl:]]* ]] || die "Subject must not contain control characters."
+    jq -ne --arg value "$SUBJECT" '$value | (test("\\S") and length < 100)' >/dev/null \
+      || die "Subject must be non-empty, fewer than 100 characters and contain no control characters."
+  fi
+  if [[ "$MESSAGE_SET" == true ]]; then
+    jq -ne --arg value "$MESSAGE" '$value | (test("\\S") and utf8bytelength <= 245760)' >/dev/null \
+      || die "Message must be non-empty and at most 240 KiB in UTF-8."
+  fi
   IDENTITY=$(aws_cmd sts get-caller-identity)
   ACCOUNT=$(jq -r '.Account' <<<"$IDENTITY")
   PARTITION=$(jq -r '.Arn | split(":")[1]' <<<"$IDENTITY")
-  TAGS_MAP=$(jq -cn --arg deployment "$PREFIX" \
-    '{Project:"TaskReminder",Deployment:$deployment}')
-  TAGS_LIST=$(jq -c 'to_entries | map({Key:.key,Value:.value})' <<<"$TAGS_MAP")
-  TOPIC_NAME="${PREFIX}-smoke-email"
+  TOPIC_NAME="${PREFIX}-email"
   TOPIC_ARN="arn:${PARTITION}:sns:${REGION}:${ACCOUNT}:${TOPIC_NAME}"
-  FUNCTION_NAME="${PREFIX}-smoke-sender"
-  FUNCTION_ARN="arn:${PARTITION}:lambda:${REGION}:${ACCOUNT}:function:${FUNCTION_NAME}"
-  LOG_GROUP="/aws/lambda/${FUNCTION_NAME}"
-  GROUP_NAME="${PREFIX}-smoke"
-  SCHEDULE_NAME="${PREFIX}-${TEST_ID}"
+  TAGS_LIST=$(jq -cn --arg deployment "$PREFIX" '[{Key:"Project",Value:"TaskReminder"},{Key:"Deployment",Value:$deployment}]')
+  TABLE_NAME="${PREFIX}-db"
+  CREATE_FUNCTION_NAME="${PREFIX}-create"
+  SENDER_FUNCTION_NAME="${PREFIX}-sender"
+  SENDER_FUNCTION_ARN="arn:${PARTITION}:lambda:${REGION}:${ACCOUNT}:function:${SENDER_FUNCTION_NAME}"
+  GROUP_NAME="${PREFIX}-sg"
   printf 'Account: %s | Region: %s | Prefix: %s\n' "$ACCOUNT" "$REGION" "$PREFIX"
-  if [[ -n "$EMAIL" ]]; then
-    printf 'Recipient: %s | Test: %s\n' "$EMAIL" "$TEST_ID"
-  fi
 }
 
 cleanup_local() {
@@ -147,83 +147,103 @@ require_ready_topic() {
   [[ "$SNS_READY" == true ]] || die "Run setup_sns.sh and confirm the email subscription before this step."
 }
 
-require_function() {
-  local fn
-  if ! lookup fn ResourceNotFoundException lambda get-function --function-name "$FUNCTION_NAME"; then
-    die "Lambda missing. Run setup_lambda.sh first."
+require_table() {
+  local table tags
+  if ! lookup table ResourceNotFoundException dynamodb describe-table --table-name "$TABLE_NAME"; then
+    die "DynamoDB table missing. Run setup_dynamodb.sh first."
   fi
-  require_owned "$(jq -c '.Tags // {}' <<<"$fn")" "$FUNCTION_NAME"
+  tags=$(aws_cmd dynamodb list-tags-of-resource --resource-arn "$(jq -r '.Table.TableArn' <<<"$table")")
+  require_owned "$(jq -c '.Tags | map({key:.Key,value:.Value}) | from_entries' <<<"$tags")" "$TABLE_NAME"
+  jq -e '.Table.TableStatus == "ACTIVE" and
+    .Table.KeySchema == [{AttributeName:"reminderId",KeyType:"HASH"}] and
+    any(.Table.AttributeDefinitions[]; .AttributeName == "reminderId" and .AttributeType == "S")
+  ' <<<"$table" >/dev/null || die "Reminder table is not ACTIVE or has an incompatible key."
 }
 
-load_group() {
-  GROUP_EXISTS=false
-  if lookup GROUP ResourceNotFoundException scheduler get-schedule-group --name "$GROUP_NAME"; then
-    local tags
-    tags=$(aws_cmd scheduler list-tags-for-resource --resource-arn "$(jq -r '.Arn' <<<"$GROUP")")
-    require_owned "$(jq -c '.Tags | map({key:.Key,value:.Value}) | from_entries' <<<"$tags")" "$GROUP_NAME"
-    [[ $(jq -r '.State' <<<"$GROUP") == ACTIVE ]] || die "Schedule group is not ACTIVE; retry after its transition completes."
-    GROUP_EXISTS=true
-  fi
-}
-
-find_existing_test() {
-  TEST_EXISTS=false
-  load_group
-  if [[ "$GROUP_EXISTS" == true ]]; then
-    if lookup SCHEDULE ResourceNotFoundException scheduler get-schedule \
-      --name "$SCHEDULE_NAME" --group-name "$GROUP_NAME"; then
-      jq -e --arg arn "$FUNCTION_ARN" --arg role "$ROLE_ARN" --arg id "$TEST_ID" '
-        .Target.Arn == $arn and .Target.RoleArn == $role and
-        (.Target.Input | fromjson | .kind == "smoke-test" and .testId == $id)
-      ' <<<"$SCHEDULE" >/dev/null || die "Existing schedule does not match this test; left unchanged."
-      TEST_EXISTS=true
+require_lambdas() {
+  local name fn
+  for name in "$CREATE_FUNCTION_NAME" "$SENDER_FUNCTION_NAME"; do
+    if ! lookup fn ResourceNotFoundException lambda get-function --function-name "$name"; then
+      die "Lambda $name is missing. Run setup_lambda.sh first."
     fi
-  fi
+    require_owned "$(jq -c '.Tags // {}' <<<"$fn")" "$name"
+    jq -e --arg role "$ROLE_ARN" --arg table "$TABLE_NAME" '
+      .Configuration | .Role == $role and .Runtime == "nodejs22.x" and
+      .Handler == "index.handler" and .Environment.Variables.TABLE_NAME == $table and
+      .State == "Active" and .LastUpdateStatus == "Successful"
+    ' <<<"$fn" >/dev/null || die "Lambda $name is not ready or its configuration does not match."
+    if [[ "$name" == "$CREATE_FUNCTION_NAME" ]]; then
+      jq -e --arg group "$GROUP_NAME" --arg sender "$SENDER_FUNCTION_ARN" --arg role "$ROLE_ARN" --arg prefix "$PREFIX" '
+        .Configuration.Environment.Variables |
+        .SCHEDULE_GROUP == $group and .SENDER_FUNCTION_ARN == $sender and
+        .SCHEDULER_ROLE_ARN == $role and .RESOURCE_PREFIX == $prefix
+      ' <<<"$fn" >/dev/null || die "Creator configuration differs from this deployment."
+    else
+      [[ $(jq -r '.Configuration.Environment.Variables.SNS_TOPIC_ARN' <<<"$fn") == "$TOPIC_ARN" ]] \
+        || die "Sender points to another SNS topic."
+    fi
+  done
 }
 
-print_existing_test() {
-  printf 'Schedule already exists: %s\nSchedule group: %s\nExpression: %s\nState: %s\n' \
-    "$SCHEDULE_NAME" "$GROUP_NAME" "$(jq -r '.ScheduleExpression' <<<"$SCHEDULE")" "$(jq -r '.State' <<<"$SCHEDULE")"
-}
-
-setup_scheduler_component() {
-  find_existing_test
-  if [[ "$TEST_EXISTS" == true ]]; then
-    print_existing_test
-    return 0
-  fi
-  if [[ "$GROUP_EXISTS" != true ]]; then
+setup_scheduler_group() {
+  local group tags state attempt
+  if lookup group ResourceNotFoundException scheduler get-schedule-group --name "$GROUP_NAME"; then
+    tags=$(aws_cmd scheduler list-tags-for-resource --resource-arn "$(jq -r '.Arn' <<<"$group")")
+    require_owned "$(jq -c '.Tags | map({key:.Key,value:.Value}) | from_entries' <<<"$tags")" "$GROUP_NAME"
+    printf 'Scheduler group already exists: %s\n' "$GROUP_NAME"
+  else
     aws_cmd scheduler create-schedule-group --name "$GROUP_NAME" --tags "$TAGS_LIST" >/dev/null
     printf 'Scheduler group created: %s\n' "$GROUP_NAME"
-    # Bounded wait for the new group's service-side transition.
-    local attempt state
-    for attempt in {1..10}; do
-      GROUP=$(aws_cmd scheduler get-schedule-group --name "$GROUP_NAME")
-      state=$(jq -r '.State' <<<"$GROUP")
-      [[ "$state" == ACTIVE ]] && break
-      [[ "$state" != DELETING ]] || die "Group is being deleted; retry after it is gone."
-      sleep 2
-    done
-    [[ "$state" == ACTIVE ]] || die "Group is not ACTIVE yet; rerun the same command later."
   fi
-  DUE_EPOCH=$(( (($(date -u +%s) + DELAY * 60) / 60 + 1) * 60 ))
-  DUE=$(date -u -d "@$DUE_EPOCH" +%Y-%m-%dT%H:%M:%S)
-  INPUT=$(jq -cn --arg id "$TEST_ID" --arg due "${DUE}Z" '{kind:"smoke-test",testId:$id,scheduledAt:$due}')
-  TARGET=$(jq -cn --arg arn "$FUNCTION_ARN" --arg role "$ROLE_ARN" --arg input "$INPUT" \
-    '{Arn:$arn,RoleArn:$role,Input:$input,RetryPolicy:{MaximumEventAgeInSeconds:300,MaximumRetryAttempts:0}}')
-  aws_cmd scheduler create-schedule --name "$SCHEDULE_NAME" --group-name "$GROUP_NAME" \
-    --schedule-expression "at($DUE)" --schedule-expression-timezone UTC \
-    --flexible-time-window '{"Mode":"OFF"}' --state ENABLED \
-    --action-after-completion NONE --target "$TARGET" \
-    --description "Task Reminder test ${TEST_ID}" >/dev/null
-  printf 'Schedule created: %s\nScheduled time: %sZ (UTC)\n' "$SCHEDULE_NAME" "$DUE"
-  printf 'Schedule group: %s\nTarget Lambda: %s\n' "$GROUP_NAME" "$FUNCTION_ARN"
+  for attempt in {1..10}; do
+    if lookup group ResourceNotFoundException scheduler get-schedule-group --name "$GROUP_NAME"; then
+      state=$(jq -r '.State' <<<"$group")
+      [[ "$state" == ACTIVE ]] && return 0
+      [[ "$state" != DELETING ]] || die "Scheduler group is being deleted."
+    fi
+    sleep 2
+  done
+  die "Scheduler group is not ACTIVE yet; rerun after the transition completes."
 }
 
+create_reminder() {
+  local input invocation result
+  input=$(jq -cn --argjson delay "$DELAY" --arg subject "$SUBJECT" --arg message "$MESSAGE" \
+    --argjson has_subject "$SUBJECT_SET" --argjson has_message "$MESSAGE_SET" '
+      {delayMinutes:$delay} +
+      (if $has_subject then {subject:$subject} else {} end) +
+      (if $has_message then {message:$message} else {} end)
+    ')
+  printf '%s' "$input" >"$WORK_DIR/request.json"
+  if ! invocation=$(aws_cmd lambda invoke --function-name "$CREATE_FUNCTION_NAME" \
+    --invocation-type RequestResponse --cli-binary-format raw-in-base64-out \
+    --payload "file://$WORK_DIR/request.json" "$WORK_DIR/response.json"); then
+    die "Invocation outcome is unknown: the creator may already have scheduled a reminder. Inspect creator logs and DynamoDB before rerunning."
+  fi
+  if jq -e '.FunctionError != null' <<<"$invocation" >/dev/null; then
+    jq -r '.errorMessage // .' "$WORK_DIR/response.json" >&2
+    die "Reminder creation failed. Inspect the reported reminder ID before creating another reminder."
+  fi
+  [[ $(jq -r '.StatusCode' <<<"$invocation") == 200 ]] || die "Lambda invocation did not complete successfully."
+  result=$(<"$WORK_DIR/response.json")
+  jq -e --arg prefix "$PREFIX" '
+    (.reminderId | type == "string") and
+    (.reminderId | test("^[0-9a-f-]{36}$")) and
+    .scheduleName == ($prefix + "-job-" + .reminderId) and
+    (.scheduledAtUtc | type == "string") and
+    (.status | type == "string")
+  ' <<<"$result" >/dev/null || die "Creator returned an unexpected response; inspect it before retrying."
+  printf 'Reminder created: %s\nSchedule created: %s\nScheduled time: %s\nStatus: %s\n' \
+    "$(jq -r '.reminderId' <<<"$result")" "$(jq -r '.scheduleName' <<<"$result")" \
+    "$(jq -r '.scheduledAtUtc' <<<"$result")" "$(jq -r '.status' <<<"$result")"
+  printf 'DynamoDB table: %s\nScheduler group: %s\nTarget Lambda: %s\n' "$TABLE_NAME" "$GROUP_NAME" "$SENDER_FUNCTION_ARN"
+}
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   init_setup "$@"
   require_ready_topic
+  require_table
   verify_role scheduler.amazonaws.com
-  require_function
-  setup_scheduler_component
+  require_lambdas
+  setup_scheduler_group
+  create_reminder
 fi
