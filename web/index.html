@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Task Reminder Scheduling System</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <h1>Task Reminder Scheduling System</h1>
+      <p class="subtitle">Serverless Reminder App — S3 • API Gateway • Lambda • DynamoDB • EventBridge Scheduler • SNS</p>
+      <div class="api-badge">API: <code id="apiEndpointDisplay">Đang tải...</code></div>
+    </header>
+
+    <section class="card">
+      <h2 id="formTitle">Tạo lời nhắc mới</h2>
+      <form id="reminderForm">
+        <input type="hidden" id="editingId" value="" />
+        <div class="form-grid">
+          <div>
+            <label for="subject">Tiêu đề email (subject)</label>
+            <input id="subject" type="text" maxlength="99" placeholder="VD: Nhắc nộp báo cáo Cloud" required />
+          </div>
+          <div>
+            <label for="timezone">Múi giờ (chỉ UTC &amp; DST theo AWS Region)</label>
+            <select id="timezone"></select>
+          </div>
+        </div>
+
+        <label for="message">Nội dung (message)</label>
+        <textarea id="message" rows="3" placeholder="Nhập nội dung lời nhắc..." required></textarea>
+
+        <div class="mode-row">
+          <label class="radio-label">
+            <input type="radio" name="scheduleMode" value="exact" checked /> Hẹn thời gian cụ thể
+          </label>
+          <label class="radio-label">
+            <input type="radio" name="scheduleMode" value="delay" /> Gửi sau X phút
+          </label>
+        </div>
+
+        <div id="exactTimeGroup">
+          <label for="scheduledAt">
+            Ngày &amp; giờ gửi theo múi giờ đã chọn
+            <span id="tzClockHint" style="font-weight:400; color:#4b5563;"></span>
+          </label>
+          <input id="scheduledAt" type="datetime-local" step="60" />
+        </div>
+
+        <div id="delayGroup" class="hidden">
+          <label for="delayMinutes">Gửi sau (1–60 phút)</label>
+          <input id="delayMinutes" type="number" min="1" max="60" value="2" />
+        </div>
+
+        <div class="btn-row">
+          <button type="submit" id="submitBtn" class="btn primary">Tạo lịch nhắc</button>
+          <button type="button" id="cancelEditBtn" class="btn muted hidden">Hủy chỉnh sửa</button>
+        </div>
+      </form>
+      <div id="formAlert" class="alert hidden"></div>
+    </section>
+
+    <section class="card">
+      <div class="toolbar">
+        <h2>Danh sách Reminder (từ DynamoDB)</h2>
+        <div class="toolbar-controls">
+          <select id="statusFilter">
+            <option value="">Tất cả trạng thái</option>
+            <option value="SCHEDULED">SCHEDULED</option>
+            <option value="PUBLISHED">PUBLISHED</option>
+            <option value="CANCELLED">CANCELLED</option>
+            <option value="PUBLISH_FAILED">PUBLISH_FAILED</option>
+          </select>
+          <label class="auto-refresh">
+            <input type="checkbox" id="autoRefresh" checked /> Tự làm mới (15s)
+          </label>
+          <button type="button" id="refreshBtn" class="btn-small primary-bg">Làm mới</button>
+        </div>
+      </div>
+      <div id="listAlert" class="alert hidden"></div>
+      <div id="reminderList" class="reminder-list">Đang tải dữ liệu...</div>
+    </section>
+
+    <section class="card">
+      <h2>Chi tiết / Phản hồi API gần nhất</h2>
+      <pre id="rawOutput" class="code-box">Chưa có thao tác nào.</pre>
+    </section>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
