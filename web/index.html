@@ -3,91 +3,239 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Task Reminder Scheduling System</title>
+  <title>Task Reminder Calendar</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="container">
-    <header class="header">
-      <h1>Task Reminder Scheduling System</h1>
-      <p class="subtitle">Serverless Reminder App — S3 • API Gateway • Lambda • DynamoDB • EventBridge Scheduler • SNS</p>
-      <div class="api-badge">API: <code id="apiEndpointDisplay">Đang tải...</code></div>
+  <div class="app-shell">
+    <!-- Top Google Calendar-style toolbar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button
+          type="button"
+          id="menuToggleBtn"
+          class="icon-btn"
+          title="Mở lịch sử lời nhắc"
+          aria-label="Mở lịch sử lời nhắc"
+          aria-expanded="false"
+          aria-controls="historyDrawer"
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="18" x2="21" y2="18" />
+          </svg>
+        </button>
+
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <rect x="3" y="4" width="18" height="17" rx="3" stroke="#1a73e8" stroke-width="2" />
+              <path d="M3 9H21" stroke="#1a73e8" stroke-width="2" />
+              <path d="M8 2V5M16 2V5" stroke="#1a73e8" stroke-width="2" stroke-linecap="round" />
+              <text x="12" y="17.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#1a73e8" id="brandDayNum">15</text>
+            </svg>
+          </span>
+          <span class="brand-name">Task Reminder</span>
+        </div>
+
+        <button type="button" id="todayBtn" class="btn-outline">Today</button>
+
+        <div class="nav-arrows">
+          <button type="button" id="prevMonthBtn" class="icon-btn" title="Tháng trước" aria-label="Previous month">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+          <button type="button" id="nextMonthBtn" class="icon-btn" title="Tháng sau" aria-label="Next month">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </button>
+        </div>
+
+        <h1 id="monthLabel" class="month-label">December 2026</h1>
+      </div>
+
+      <div class="topbar-right">
+        <span id="liveClock" class="clock-chip" title="Thời gian hiện tại theo múi giờ đang hiển thị">UTC+7 --:--</span>
+
+        <select id="viewTimezoneSelect" class="toolbar-select" title="Múi giờ hiển thị lịch"></select>
+
+        <select id="statusFilter" class="toolbar-select" title="Lọc theo trạng thái">
+          <option value="">Tất cả</option>
+          <option value="SCHEDULED">Scheduled</option>
+          <option value="PUBLISHED">Published</option>
+          <option value="CANCELLED">Cancelled</option>
+          <option value="PUBLISH_FAILED">Failed</option>
+        </select>
+
+        <button type="button" id="refreshBtn" class="icon-btn" title="Làm mới dữ liệu từ DynamoDB" aria-label="Refresh">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
+        </button>
+
+        <button type="button" id="createFabBtn" class="btn-create">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+          <span>Create</span>
+        </button>
+      </div>
     </header>
 
-    <section class="card">
-      <h2 id="formTitle">Tạo lời nhắc mới</h2>
-      <form id="reminderForm">
-        <input type="hidden" id="editingId" value="" />
-        <div class="form-grid">
-          <div>
-            <label for="subject">Tiêu đề email (subject)</label>
-            <input id="subject" type="text" maxlength="99" placeholder="VD: Nhắc nộp báo cáo Cloud" required />
+    <!-- Workspace: Left History Drawer + Monthly Calendar Grid -->
+    <div class="workspace">
+      <aside id="historyDrawer" class="history-drawer hidden" aria-label="Lịch sử lời nhắc">
+        <div class="drawer-header">
+          <div class="drawer-title-group">
+            <h2>Lịch sử lời nhắc</h2>
+            <span id="historyCount" class="count-badge">0</span>
           </div>
-          <div>
-            <label for="timezone">Múi giờ (chỉ UTC &amp; DST theo AWS Region)</label>
-            <select id="timezone"></select>
+          <button type="button" id="closeDrawerBtn" class="icon-btn small" title="Đóng lịch sử" aria-label="Đóng lịch sử">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <div id="historyList" class="history-list">
+          <div class="history-empty">Đang tải dữ liệu...</div>
+        </div>
+      </aside>
+
+      <main class="calendar-wrapper">
+        <div id="calendarGrid" class="calendar-grid" role="grid" aria-label="Monthly task reminder calendar"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Floating Google Calendar-style Modal / Popover -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" aria-hidden="true"></div>
+
+  <section id="reminderModal" class="event-modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitleHeading">
+    <div class="modal-topbar">
+      <div class="modal-topbar-left">
+        <span class="drag-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="4" y1="9" x2="20" y2="9" />
+            <line x1="4" y1="15" x2="20" y2="15" />
+          </svg>
+        </span>
+        <span id="modalStatusBadge" class="status-pill hidden"></span>
+      </div>
+      <button type="button" id="closeModalBtn" class="icon-btn small" title="Đóng (Esc)" aria-label="Close">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <form id="reminderForm" class="modal-form" novalidate>
+      <input type="hidden" id="editingId" value="" />
+      <h2 id="modalTitleHeading" class="sr-only">Task Reminder</h2>
+
+      <!-- 1. Title -->
+      <div class="title-block">
+        <input
+          id="subject"
+          class="title-input"
+          type="text"
+          maxlength="99"
+          placeholder="Add title"
+          autocomplete="off"
+          required
+        />
+      </div>
+
+      <!-- 2. Time Section (directly below title) -->
+      <div class="field-row">
+        <span class="field-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <polyline points="12 7 12 12 15.5 14" />
+          </svg>
+        </span>
+        <div class="field-body">
+          <div id="humanDateLabel" class="human-date-label">Tuesday, December 15</div>
+
+          <div id="exactTimeControls" class="time-controls">
+            <input id="dateInput" type="date" class="pill-input" aria-label="Ngày gửi" required />
+            <input id="timeInput" type="time" class="pill-input" step="60" aria-label="Giờ gửi" required />
+            <select id="timezoneSelect" class="pill-input tz-select" aria-label="Múi giờ"></select>
           </div>
-        </div>
 
-        <label for="message">Nội dung (message)</label>
-        <textarea id="message" rows="3" placeholder="Nhập nội dung lời nhắc..." required></textarea>
+          <div id="delayControls" class="time-controls hidden">
+            <span class="inline-label">Gửi sau</span>
+            <input id="delayMinutesInput" type="number" min="1" max="60" value="2" class="pill-input delay-input" aria-label="Số phút" />
+            <span class="inline-label">phút</span>
+            <select id="delayTimezoneMirror" class="pill-input tz-select" aria-label="Múi giờ"></select>
+          </div>
 
-        <div class="mode-row">
-          <label class="radio-label">
-            <input type="radio" name="scheduleMode" value="exact" checked /> Hẹn thời gian cụ thể
-          </label>
-          <label class="radio-label">
-            <input type="radio" name="scheduleMode" value="delay" /> Gửi sau X phút
-          </label>
-        </div>
+          <!-- Dual time display: Scheduled (UTC+7 / DST) + Normalized UTC -->
+          <div id="timePreviewBox" class="time-preview-box">
+            <div class="preview-line">
+              <span class="preview-label" id="previewLocalLabel">Giờ hẹn (UTC+7):</span>
+              <strong id="previewLocalValue">-</strong>
+            </div>
+            <div class="preview-line">
+              <span class="preview-label">Chuẩn hóa UTC:</span>
+              <code id="previewUtcValue">-</code>
+            </div>
+          </div>
 
-        <div id="exactTimeGroup">
-          <label for="scheduledAt">
-            Ngày &amp; giờ gửi theo múi giờ đã chọn
-            <span id="tzClockHint" style="font-weight:400; color:#4b5563;"></span>
-          </label>
-          <input id="scheduledAt" type="datetime-local" step="60" />
-        </div>
-
-        <div id="delayGroup" class="hidden">
-          <label for="delayMinutes">Gửi sau (1–60 phút)</label>
-          <input id="delayMinutes" type="number" min="1" max="60" value="2" />
-        </div>
-
-        <div class="btn-row">
-          <button type="submit" id="submitBtn" class="btn primary">Tạo lịch nhắc</button>
-          <button type="button" id="cancelEditBtn" class="btn muted hidden">Hủy chỉnh sửa</button>
-        </div>
-      </form>
-      <div id="formAlert" class="alert hidden"></div>
-    </section>
-
-    <section class="card">
-      <div class="toolbar">
-        <h2>Danh sách Reminder (từ DynamoDB)</h2>
-        <div class="toolbar-controls">
-          <select id="statusFilter">
-            <option value="">Tất cả trạng thái</option>
-            <option value="SCHEDULED">SCHEDULED</option>
-            <option value="PUBLISHED">PUBLISHED</option>
-            <option value="CANCELLED">CANCELLED</option>
-            <option value="PUBLISH_FAILED">PUBLISH_FAILED</option>
-          </select>
-          <label class="auto-refresh">
-            <input type="checkbox" id="autoRefresh" checked /> Tự làm mới (15s)
-          </label>
-          <button type="button" id="refreshBtn" class="btn-small primary-bg">Làm mới</button>
+          <div class="time-subrow">
+            <span id="tzClockHint" class="time-hint">Does not repeat</span>
+            <button type="button" id="toggleModeBtn" class="mode-link">Hoặc gửi sau X phút</button>
+          </div>
         </div>
       </div>
-      <div id="listAlert" class="alert hidden"></div>
-      <div id="reminderList" class="reminder-list">Đang tải dữ liệu...</div>
-    </section>
 
-    <section class="card">
-      <h2>Chi tiết / Phản hồi API gần nhất</h2>
-      <pre id="rawOutput" class="code-box">Chưa có thao tác nào.</pre>
-    </section>
-  </div>
+      <!-- 3. Description Section (directly below time) -->
+      <div class="field-row align-top">
+        <span class="field-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <line x1="4" y1="6" x2="20" y2="6" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="18" x2="14" y2="18" />
+          </svg>
+        </span>
+        <div class="field-body">
+          <textarea
+            id="message"
+            class="description-input"
+            rows="4"
+            placeholder="Add description"
+            required
+          ></textarea>
+        </div>
+      </div>
+
+      <!-- Existing reminder metadata -->
+      <div id="detailMeta" class="detail-meta hidden"></div>
+
+      <!-- Inline error banner -->
+      <div id="modalAlert" class="modal-alert hidden"></div>
+
+      <!-- Footer actions -->
+      <div class="modal-footer">
+        <div class="footer-left">
+          <button type="button" id="sendNowBtn" class="btn-text teal hidden">Send now</button>
+          <button type="button" id="cancelReminderBtn" class="btn-text danger hidden">Cancel</button>
+        </div>
+        <div class="footer-right">
+          <button type="submit" id="saveBtn" class="btn-save">Save</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <!-- Snackbar toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="config.js"></script>
   <script src="app.js"></script>
