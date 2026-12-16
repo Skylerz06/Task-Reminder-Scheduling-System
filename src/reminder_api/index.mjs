@@ -30,12 +30,12 @@ const REGION_DST_TIMEZONE = {
 const REGIONAL_DST_TZ = REGION_DST_TIMEZONE[AWS_REGION] || "America/New_York";
 const ALLOWED_TIMEZONES = new Set(["UTC", REGIONAL_DST_TZ]);
 
-const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[45][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDEMP_KEY_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
 const WALL_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
 const MIN_LEAD_MS = 30 * 1000;
 const MAX_FUTURE_MS = 365 * 24 * 60 * 60 * 1000;
-const IDEMP_LOCK_LEASE_MS = 60 * 1000;
+const REMINDER_NAMESPACE = Buffer.from("8b5ef3abc7104c44998b653f541dfb11", "hex");
 
 class HttpError extends Error {
   constructor(statusCode, message, extra = {}) {
@@ -54,10 +54,6 @@ function jsonResponse(statusCode, payload, extraHeaders = {}) {
     },
     body: JSON.stringify(payload),
   };
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function parseHttpBody(event) {
@@ -84,7 +80,7 @@ function getHeaderCaseInsensitive(headers, name) {
 }
 
 function validateUuid(id) {
-  if (typeof id !== "string" || !UUID_V4.test(id)) {
+  if (typeof id !== "string" || !UUID_PATTERN.test(id)) {
     throw new HttpError(400, "Invalid reminderId UUID.");
   }
 }
@@ -95,6 +91,16 @@ function validateIdempotencyKey(key) {
     throw new HttpError(400, "Idempotency-Key must be 8-128 characters using letters, digits, _, ., :, or -.");
   }
   return key.trim();
+}
+
+function generateReminderId(key) {
+  // UUID v5: keep this namespace stable so retries always produce the same ID.
+  const bytes = createHash("sha1").update(REMINDER_NAMESPACE).update(key).digest();
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+  const hex = bytes.toString("hex", 0, 16);
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
 function validateTimeZone(tz) {
@@ -336,40 +342,37 @@ async function setStatus(reminderId, status, error) {
   }
 }
 
-async function resolveExistingIdempotency(idempRecordKey, requestHash) {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const res = await db.send(new GetItemCommand({
-      TableName: tableName,
-      Key: { reminderId: { S: idempRecordKey } },
-      ConsistentRead: true,
-    }));
-    const rec = res.Item;
-    if (!rec) {
-      throw new HttpError(409, "Idempotency record disappeared; retry with a new Idempotency-Key.");
-    }
-    if (rec.requestHash?.S !== requestHash) {
-      throw new HttpError(409, "Idempotency-Key was already used with a different request payload.", {
-        code: "IDEMPOTENCY_PAYLOAD_MISMATCH",
-      });
-    }
-    const state = rec.state?.S;
-    if (state === "COMPLETED") {
-      const targetId = rec.targetReminderId?.S;
-      const reminder = await getReminder(targetId);
-      return { replay: true, data: { ...reminder, idempotentReplay: true } };
-    }
-    if (state === "FAILED") {
-      throw new HttpError(409, "Previous request with this Idempotency-Key failed: " + (rec.lastError?.S || "unknown error") + ". Use a new Idempotency-Key to retry.", {
-        code: "IDEMPOTENCY_PREVIOUS_FAILED",
-      });
-    }
-    if (attempt < 3) {
-      await sleep(250);
-    }
+async function resolveExistingIdempotency(reminderId, requestHash) {
+  const { Item: item } = await db.send(new GetItemCommand({
+    TableName: tableName,
+    Key: { reminderId: { S: reminderId } },
+    ConsistentRead: true,
+  }));
+  if (!item) throw new HttpError(409, "Reminder disappeared during creation. Retry shortly.");
+  if (item.requestHash?.S !== requestHash) {
+    throw new HttpError(409, "Idempotency-Key was already used with a different request payload.", {
+      code: "IDEMPOTENCY_PAYLOAD_MISMATCH",
+    });
   }
-  throw new HttpError(409, "A request with this Idempotency-Key is currently in progress. Retry shortly.", {
-    code: "IDEMPOTENCY_IN_PROGRESS",
-  });
+
+  const status = item.status.S;
+  if (status === "CREATING") {
+    throw new HttpError(409, "Reminder creation is in progress. Retry shortly.", {
+      code: "IDEMPOTENCY_IN_PROGRESS",
+    });
+  }
+  if (status === "SCHEDULE_FAILED") {
+    throw new HttpError(409, "Previous schedule creation failed.", {
+      code: "IDEMPOTENCY_PREVIOUS_FAILED", reminderId,
+    });
+  }
+  if (status === "SCHEDULE_UNKNOWN") {
+    throw new HttpError(409, "Check the existing schedule before retrying.", {
+      code: "SCHEDULE_UNKNOWN", reminderId,
+    });
+  }
+
+  return { replay: true, data: { ...serializeItem(item), idempotentReplay: true } };
 }
 
 async function createReminder(payload, headerIdempKey) {
@@ -384,149 +387,102 @@ async function createReminder(payload, headerIdempKey) {
   const { scheduledAtUtc, scheduledAtLocal, timezone, dstAmbiguous, expression } = resolveScheduleTime(payload);
 
   const idempotencyKey = validateIdempotencyKey(headerIdempKey ?? payload.idempotencyKey);
-  const reminderId = randomUUID();
-  const idempRecordKey = idempotencyKey ? "IDEMP#" + idempotencyKey : null;
+  const reminderId = idempotencyKey ? generateReminderId(idempotencyKey) : randomUUID();
   const now = new Date().toISOString();
-
-  if (idempRecordKey) {
-    const requestHash = computeRequestHash(payload);
-    try {
-      await db.send(new PutItemCommand({
-        TableName: tableName,
-        Item: {
-          reminderId: { S: idempRecordKey },
-          recordType: { S: "IDEMPOTENCY" },
-          idempotencyKey: { S: idempotencyKey },
-          requestHash: { S: requestHash },
-          targetReminderId: { S: reminderId },
-          state: { S: "IN_PROGRESS" },
-          createdAt: { S: now },
-          lockExpiresAt: { N: String(Date.now() + IDEMP_LOCK_LEASE_MS) },
-        },
-        ConditionExpression: "attribute_not_exists(reminderId)",
-      }));
-    } catch (err) {
-      if (err.name === "ConditionalCheckFailedException") {
-        return await resolveExistingIdempotency(idempRecordKey, requestHash);
-      }
-      throw err;
-    }
+  const scheduleName = prefix + "-job-" + reminderId;
+  const item = {
+    reminderId: { S: reminderId },
+    scheduledAtUtc: { S: scheduledAtUtc },
+    scheduledAtLocal: { S: scheduledAtLocal },
+    timezone: { S: timezone },
+    dstAmbiguous: { BOOL: dstAmbiguous },
+    scheduleName: { S: scheduleName },
+    status: { S: "CREATING" },
+    version: { N: "1" },
+    attemptCount: { N: "0" },
+    createdAt: { S: now },
+  };
+  if (payload.subject !== undefined) item.subject = { S: payload.subject.trim() };
+  if (payload.message !== undefined) item.message = { S: payload.message.trim() };
+  if (idempotencyKey) {
+    item.idempotencyKey = { S: idempotencyKey };
+    item.requestHash = { S: computeRequestHash(payload) };
   }
 
   try {
-    const scheduleName = prefix + "-job-" + reminderId;
-    const item = {
-      reminderId: { S: reminderId },
-      scheduledAtUtc: { S: scheduledAtUtc },
-      scheduledAtLocal: { S: scheduledAtLocal },
-      timezone: { S: timezone },
-      dstAmbiguous: { BOOL: dstAmbiguous },
-      scheduleName: { S: scheduleName },
-      status: { S: "CREATING" },
-      version: { N: "1" },
-      attemptCount: { N: "0" },
-      createdAt: { S: now },
-    };
-    if (payload.subject !== undefined) item.subject = { S: payload.subject.trim() };
-    if (payload.message !== undefined) item.message = { S: payload.message.trim() };
-    if (idempotencyKey) item.idempotencyKey = { S: idempotencyKey };
-
     await db.send(new PutItemCommand({
       TableName: tableName,
       Item: item,
       ConditionExpression: "attribute_not_exists(reminderId)",
     }));
-
-    const target = {
-      Arn: senderArn,
-      RoleArn: roleArn,
-      Input: JSON.stringify({ reminderId }),
-      RetryPolicy: { MaximumEventAgeInSeconds: 300, MaximumRetryAttempts: 0 },
-    };
-    try {
-      await scheduler.send(new CreateScheduleCommand({
-        Name: scheduleName,
-        GroupName: groupName,
-        ClientToken: reminderId,
-        Description: "Task Reminder " + reminderId,
-        ScheduleExpression: expression,
-        ScheduleExpressionTimezone: timezone,
-        FlexibleTimeWindow: { Mode: "OFF" },
-        State: "ENABLED",
-        ActionAfterCompletion: "DELETE",
-        Target: target,
-      }));
-    } catch (error) {
-      let found = false;
-      let absent = false;
-      try {
-        const existing = await scheduler.send(new GetScheduleCommand({
-          Name: scheduleName,
-          GroupName: groupName,
-        }));
-        found = existing.ScheduleExpression === expression &&
-          existing.Target.Arn === senderArn &&
-          existing.Target.RoleArn === roleArn &&
-          JSON.parse(existing.Target.Input).reminderId === reminderId;
-      } catch (lookupError) {
-        absent = lookupError.name === "ResourceNotFoundException";
-      }
-      if (!found) {
-        const definite = absent && ["ValidationException", "AccessDeniedException",
-          "ResourceNotFoundException", "ServiceQuotaExceededException"].includes(error.name);
-        const status = definite ? "SCHEDULE_FAILED" : "SCHEDULE_UNKNOWN";
-        try { await setStatus(reminderId, status, error); } catch {}
-        throw new HttpError(500, "Reminder " + reminderId + ": " + status + "; " + error.message);
-      }
-    }
-
-    const status = await setStatus(reminderId, "SCHEDULED");
-    if (idempRecordKey) {
-      await db.send(new UpdateItemCommand({
-        TableName: tableName,
-        Key: { reminderId: { S: idempRecordKey } },
-        UpdateExpression: "SET #state = :completed, completedAt = :at",
-        ExpressionAttributeNames: { "#state": "state" },
-        ExpressionAttributeValues: {
-          ":completed": { S: "COMPLETED" },
-          ":at": { S: new Date().toISOString() },
-        },
-      }));
-    }
-
-    const data = {
-      reminderId,
-      subject: payload.subject?.trim() ?? null,
-      message: payload.message?.trim() ?? null,
-      scheduleName,
-      scheduledAtUtc,
-      scheduledAtLocal,
-      timezone,
-      dstAmbiguous,
-      status,
-      version: 1,
-      attemptCount: 0,
-      createdAt: now,
-    };
-    console.log(JSON.stringify({ action: "CREATE", reminderId, status, scheduledAtUtc, timezone, dstAmbiguous }));
-    return { replay: false, data };
   } catch (error) {
-    if (idempRecordKey) {
-      try {
-        await db.send(new UpdateItemCommand({
-          TableName: tableName,
-          Key: { reminderId: { S: idempRecordKey } },
-          UpdateExpression: "SET #state = :failed, lastError = :err",
-          ExpressionAttributeNames: { "#state": "state" },
-          ExpressionAttributeValues: {
-            ":failed": { S: "FAILED" },
-            ":err": { S: String(error.message || error).slice(0, 500) },
-          },
-        }));
-      } catch {}
+    if (idempotencyKey && error.name === "ConditionalCheckFailedException") {
+      return resolveExistingIdempotency(reminderId, item.requestHash.S);
     }
     throw error;
   }
+
+  const target = {
+    Arn: senderArn,
+    RoleArn: roleArn,
+    Input: JSON.stringify({ reminderId }),
+    RetryPolicy: { MaximumEventAgeInSeconds: 300, MaximumRetryAttempts: 0 },
+  };
+  try {
+    await scheduler.send(new CreateScheduleCommand({
+      Name: scheduleName,
+      GroupName: groupName,
+      ClientToken: reminderId,
+      Description: "Task Reminder " + reminderId,
+      ScheduleExpression: expression,
+      ScheduleExpressionTimezone: timezone,
+      FlexibleTimeWindow: { Mode: "OFF" },
+      State: "ENABLED",
+      ActionAfterCompletion: "DELETE",
+      Target: target,
+    }));
+  } catch (error) {
+    let found = false;
+    let absent = false;
+    try {
+      const existing = await scheduler.send(new GetScheduleCommand({
+        Name: scheduleName,
+        GroupName: groupName,
+      }));
+      found = existing.ScheduleExpression === expression &&
+        existing.Target.Arn === senderArn &&
+        existing.Target.RoleArn === roleArn &&
+        JSON.parse(existing.Target.Input).reminderId === reminderId;
+    } catch (lookupError) {
+      absent = lookupError.name === "ResourceNotFoundException";
+    }
+    if (!found) {
+      const definite = absent && ["ValidationException", "AccessDeniedException",
+        "ResourceNotFoundException", "ServiceQuotaExceededException"].includes(error.name);
+      const status = definite ? "SCHEDULE_FAILED" : "SCHEDULE_UNKNOWN";
+      try { await setStatus(reminderId, status, error); } catch {}
+      throw new HttpError(500, "Reminder " + reminderId + ": " + status + "; " + error.message);
+    }
+  }
+
+  const status = await setStatus(reminderId, "SCHEDULED");
+
+  const data = {
+    reminderId,
+    subject: payload.subject?.trim() ?? null,
+    message: payload.message?.trim() ?? null,
+    scheduleName,
+    scheduledAtUtc,
+    scheduledAtLocal,
+    timezone,
+    dstAmbiguous,
+    status,
+    version: 1,
+    attemptCount: 0,
+    createdAt: now,
+  };
+  console.log(JSON.stringify({ action: "CREATE", reminderId, status, scheduledAtUtc, timezone, dstAmbiguous }));
+  return { replay: false, data };
 }
 
 async function listReminders(statusFilter) {

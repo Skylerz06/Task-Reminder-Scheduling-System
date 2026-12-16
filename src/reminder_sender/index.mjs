@@ -5,7 +5,7 @@ const db = new DynamoDBClient({});
 // Standard retry mode in AWS SDK v3 uses exponential backoff with jitter
 const sns = new SNSClient({ maxAttempts: 3 });
 const tableName = process.env.TABLE_NAME;
-const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[45][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const LOCK_LEASE_MS = 60 * 1000;
 
 class HttpError extends Error {
@@ -84,7 +84,7 @@ async function claimForSending(reminderId, lockOwner) {
 }
 
 async function sendReminder(reminderId, context, isHttp) {
-  if (typeof reminderId !== "string" || !UUID_V4.test(reminderId)) {
+  if (typeof reminderId !== "string" || !UUID_PATTERN.test(reminderId)) {
     throw new HttpError(400, "Expected a valid reminderId UUID.");
   }
 
