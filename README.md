@@ -15,45 +15,28 @@ Giao diện lịch tháng host trên Amazon S3 Static Website Hosting:
 
 ![Giao diện Web Task Reminder Scheduling System](<docs/evidence/Week 2/WebUI.png>)
 
-## Chạy trên AWS CloudShell
+## Triển khai SAM trên AWS CloudShell
 
-Sử dụng `LabRole` có sẵn trong AWS Academy Learner Lab, email nhóm và region mặc định `us-east-1` (hoặc `us-west-2`).
-CloudShell cần các công cụ: `aws`, `jq`, `zip`, `openssl` và `node` (cho bước kiểm thử).
-
-### 1. Clone repo, tạo DynamoDB và SNS
+Dùng Lab đã reset, `LabRole` có sẵn và email nhóm. Chọn `us-east-1` (mặc định) hoặc `us-west-2` bằng `--region`. Cần AWS CLI, SAM CLI, Node.js, Git, jq, tar và flock.
 
 ```bash
-git clone https://github.com/Skylerz06/Task-Reminder-Scheduling-System.git
-cd Task-Reminder-Scheduling-System
-
-GROUP_EMAIL="email-nhom@example.com"
-bash scripts/setup_dynamodb.sh
-bash scripts/setup_sns.sh --email "$GROUP_EMAIL"
+git clone -b main https://github.com/Skylerz06/Task-Reminder-Scheduling-System.git task-reminder-sam
+cd task-reminder-sam
+bash scripts/setup_cicd.sh --email 'email-nhom@example.com'
 ```
 
-Mở hộp thư email từ **AWS Notifications** và bấm **Confirm subscription** trước khi tiếp tục.
+Thay địa chỉ mẫu bằng email nhóm. Setup cài hook riêng cho bản clone này và triển khai stack `task-reminder`. SAM dùng bucket riêng để lưu gói triển khai. Trang web S3 và API hiện cho phép truy cập công khai.
 
-### 2. Deploy Lambda, EventBridge Scheduler, API Gateway và Web S3
+Mở thư AWS Notifications, chọn **Confirm subscription**, sau đó chạy `bash scripts/deploy.sh` để hoàn tất kiểm thử. Bộ test hiện có gọi API thật và có thể gửi email đến nhóm.
 
-```bash
-bash scripts/setup_lambda.sh --email "$GROUP_EMAIL"
-bash scripts/setup_scheduler.sh --email "$GROUP_EMAIL"
-bash scripts/setup_apigateway.sh
-bash scripts/setup_web_s3.sh
-```
+### Cập nhật
 
-Sau khi chạy xong `scripts/setup_web_s3.sh`, mở đường dẫn **S3 Website URL** được in ra trên terminal để sử dụng trang web.
+- Chạy `git pull` trên branch `main`. Sau mỗi lần fast-forward, hook triển khai từ commit vừa nhận và chạy bộ test. Khi không có thay đổi, hook sẽ bỏ qua.
+- Khi hook hoặc script triển khai thay đổi, xem lại mã rồi chạy lại lệnh setup để cập nhật bản cài trong `.git/reminder-hooks`.
+- Xem kết quả cuối trong terminal. Git có thể báo pull thành công dù pipeline lỗi. Sau khi xử lý lỗi, chạy `bash scripts/deploy.sh` để thử lại.
+- Xem log đầy đủ tại `.git/reminder-hooks/deploy.log`, tóm tắt từng lần chạy tại CloudWatch Logs `/task-reminder/cicd` và các thay đổi hạ tầng ở CloudFormation → Stack events. Nếu nhóm log chưa được tạo, chỉ có log cục bộ.
+- Các script setup từng dịch vụ được giữ để đối chiếu. Tránh chạy chúng trên cùng tài nguyên với stack SAM.
 
-
-## Tạo reminder nhanh qua CLI
-
-```bash
-bash scripts/setup_scheduler.sh \
-  --email "$GROUP_EMAIL" \
-  --subject "Nhắc nộp bài" \
-  --message "Nộp báo cáo Cloud Computing." \
-  --delay-minutes 1
-```
 
 ## API Endpoints chính
 
@@ -65,10 +48,3 @@ bash scripts/setup_scheduler.sh \
 | `PUT` | `/reminders/{reminderId}` | Chỉnh sửa lời nhắc đang `SCHEDULED` (optimistic locking `expectedVersion`) |
 | `DELETE` | `/reminders/{reminderId}` | Hủy lời nhắc và xóa lịch trên EventBridge Scheduler |
 | `POST` | `/reminders/{reminderId}/send` | Gửi email ngay (atomic lock chống gửi trùng khi gọi đồng thời) |
-
-## Lưu ý
-
-- Mỗi lần chạy `setup_scheduler.sh` tạo một reminder mới với tên lịch `task-reminder-job-<reminderId>`.
-- Nếu bỏ `--subject` hoặc `--message`, trường tương ứng dùng nội dung mặc định kèm thông tin reminder.
-- Mặc định dùng region `us-east-1`, prefix `task-reminder`. Nếu đổi `--region` hoặc `--prefix`, truyền cùng giá trị cho tất cả các script.
-- Tài nguyên được giữ lại sau khi chạy; các script không tự cleanup.

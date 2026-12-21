@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -eu
+[[ ${1:-0} == 0 && $(git branch --show-current) == main ]] || exit 0
+cd "$(git rev-parse --show-toplevel)"
+if ! "$(dirname "$0")/deploy.sh"; then
+    echo "Deployment failed. The pull already completed; check the log and run the deployment again." >&2
+    exit 1
+fi

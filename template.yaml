@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Task Reminder application
+Parameters:
+  ProjectPrefix:
+    Type: String
+    Default: task-reminder
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{0,22}$'
+  NotificationEmail:
+    Type: String
+  LabRoleArn:
+    Type: String
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365]
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Handler: index.handler
+    Timeout: 30
+    MemorySize: 128
+    Tags:
+      Project: TaskReminder
+      Deployment: !Ref ProjectPrefix
+Resources:
+  ReminderTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ProjectPrefix}-db'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: reminderId, AttributeType: S}
+      KeySchema:
+        - {AttributeName: reminderId, KeyType: HASH}
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  ReminderTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${ProjectPrefix}-email'
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  EmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref ReminderTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+  ScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: !Sub '${ProjectPrefix}-sg'
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  ReminderApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: !Sub '${ProjectPrefix}-api'
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+        AllowHeaders: [content-type, idempotency-key]
+        MaxAge: 300
+      Tags:
+        Project: TaskReminder
+        Deployment: !Ref ProjectPrefix
+  SenderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ProjectPrefix}-sender'
+      Role: !Ref LabRoleArn
+      CodeUri: src/reminder_sender/
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ReminderTable
+          SNS_TOPIC_ARN: !Ref ReminderTopic
+      Events:
+        Send:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReminderApi
+            Path: /reminders/{reminderId}/send
+            Method: POST
+  CreateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ProjectPrefix}-create'
+      Role: !Ref LabRoleArn
+      CodeUri: src/reminder_api/
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ReminderTable
+          SCHEDULE_GROUP: !Ref ScheduleGroup
+          SENDER_FUNCTION_ARN: !GetAtt SenderFunction.Arn
+          SCHEDULER_ROLE_ARN: !Ref LabRoleArn
+          RESOURCE_PREFIX: !Ref ProjectPrefix
+      Events:
+        Create:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReminderApi
+            Path: /reminders
+            Method: POST
+        List:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReminderApi
+            Path: /reminders
+            Method: GET
+        Get:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReminderApi
+            Path: /reminders/{reminderId}
+            Method: GET
+        Update:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReminderApi
+            Path: /reminders/{reminderId}
+            Method: PUT
+        Delete:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReminderApi
+            Path: /reminders/{reminderId}
+            Method: DELETE
+  CreateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ProjectPrefix}-create'
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  SenderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ProjectPrefix}-sender'
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  PipelineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/${ProjectPrefix}/cicd'
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  WebsiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectPrefix}-web-${AWS::AccountId}-${AWS::Region}'
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  WebsitePolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebsiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub '${WebsiteBucket.Arn}/*'
+Outputs:
+  ApiEndpoint:
+    Value: !Sub 'https://${ReminderApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  WebsiteBucket:
+    Value: !Ref WebsiteBucket
+  WebsiteUrl:
+    Value: !GetAtt WebsiteBucket.WebsiteURL
+  TopicArn:
+    Value: !Ref ReminderTopic
+  PipelineLogGroupName:
+    Value: !Ref PipelineLogGroup
