@@ -22,7 +22,7 @@ cd "$(git rev-parse --show-toplevel)"
 git_dir=$(git rev-parse --absolute-git-dir)
 hook_dir=$git_dir/reminder-hooks
 current=$(git config --get core.hooksPath || true)
-if [[ -n $current && $current != "$hook_dir" ]] || [[ -z $current && -x $git_dir/hooks/post-merge ]]; then
+if [[ -n $current && $current != "$hook_dir" && $current != .githooks ]] || [[ -z $current && -x $git_dir/hooks/post-merge ]]; then
     echo "Existing Git hooks detected. Setup stopped." >&2
     exit 1
 fi
@@ -32,12 +32,11 @@ account=$(aws sts get-caller-identity --region "$region" --query Account --outpu
 umask 077
 mkdir -p "$hook_dir"
 : > "$hook_dir/success"
-install -m 755 .githooks/post-merge scripts/deploy.sh "$hook_dir/"
 printf '%s\n' "$email" > "$hook_dir/email"
 printf '%s\n' "$region" > "$hook_dir/region"
 printf '%s\n' "$account" > "$hook_dir/account"
 git config --local pull.ff only
 git config --local pull.rebase false
-git config --local core.hooksPath "$hook_dir"
+git config --local core.hooksPath .githooks
 echo "Git hook installed. Starting initial deployment."
-"$hook_dir/deploy.sh"
+bash scripts/deploy.sh

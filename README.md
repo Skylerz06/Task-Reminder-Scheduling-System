@@ -44,10 +44,9 @@ Khi kiểm tra trên Lab, [Bộ lọc SNS](https://docs.aws.amazon.com/sns/lates
 ### Cập nhật
 
 - Chạy `git pull` trên branch `main`. Sau mỗi lần fast-forward, hook triển khai từ commit vừa nhận và chạy bộ test. Khi không có thay đổi, hook sẽ bỏ qua.
-- Khi hook hoặc script triển khai thay đổi, xem lại mã rồi chạy lại lệnh setup để cập nhật bản cài trong `.git/reminder-hooks`.
-- Xem kết quả cuối trong terminal. Git có thể báo pull thành công dù pipeline lỗi. Sau khi xử lý lỗi, chạy `bash scripts/deploy.sh` để thử lại.
-- Xem log đầy đủ tại `.git/reminder-hooks/deploy.log`, tóm tắt từng lần chạy tại CloudWatch Logs `/task-reminder/cicd` và các thay đổi hạ tầng ở CloudFormation → Stack events. Nếu nhóm log chưa được tạo, chỉ có log cục bộ.
-- Các script setup từng dịch vụ được giữ để đối chiếu. Tránh chạy chúng trên cùng tài nguyên với stack SAM.
+- Sau mỗi lần chạy, mở CloudWatch Logs → `/task-reminder/cicd` → `deploy-<commit>-<UTC>`. Mở rộng từng dòng `CI/CD` để xem output và lỗi của bước đó. Nếu lần triển khai đầu tiên thất bại trước khi tạo log group hoặc CloudWatch không nhận được log, xem trực tiếp trong terminal.
+- Sau khi xử lý lỗi, pull commit mới hoặc chạy `bash scripts/deploy.sh` để thử lại.
+- Các script setup từng dịch vụ được giữ để đối chiếu. Không chạy chúng trên cùng tài nguyên với stack SAM.
 
 
 ## API Endpoints chính
