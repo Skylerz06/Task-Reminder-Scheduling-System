@@ -8,6 +8,9 @@ Parameters:
     AllowedPattern: '^[a-z0-9][a-z0-9-]{0,22}$'
   LabRoleArn:
     Type: String
+  AlertEmail:
+    Type: String
+    Description: Group email for CloudWatch alarm notifications
   LogRetentionDays:
     Type: Number
     Default: 7
@@ -18,6 +21,8 @@ Globals:
     Handler: index.handler
     Timeout: 30
     MemorySize: 128
+    LoggingConfig:
+      LogFormat: JSON
     Tags:
       Project: TaskReminder
       Deployment: !Ref ProjectPrefix
@@ -49,6 +54,19 @@ Resources:
       Tags:
         - {Key: Project, Value: TaskReminder}
         - {Key: Deployment, Value: !Ref ProjectPrefix}
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${ProjectPrefix}-alert'
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
   WhitelistTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -253,6 +271,94 @@ Resources:
     Properties:
       LogGroupName: !Sub '/aws/lambda/${ProjectPrefix}-sender'
       RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  PublishFailureMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref SenderLogGroup
+      # Lambda JSON logging places the object passed to console.error under message.
+      FilterPattern: '{ ($.message.operation = "PublishReminder") && ($.message.status = "PUBLISH_FAILED") }'
+      MetricTransformations:
+        - MetricNamespace: TaskReminder
+          MetricName: PublishFailures
+          MetricValue: '1'
+          DefaultValue: 0
+  CreateErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-create-errors'
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CreateFunction
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  SenderErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-sender-errors'
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SenderFunction
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  PublishFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-publish-failures'
+      Namespace: TaskReminder
+      MetricName: PublishFailures
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  SnsFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-sns-failures'
+      Namespace: AWS/SNS
+      MetricName: NumberOfNotificationsFailed
+      Dimensions:
+        - Name: TopicName
+          Value: !GetAtt ReminderTopic.TopicName
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
       Tags:
         - {Key: Project, Value: TaskReminder}
         - {Key: Deployment, Value: !Ref ProjectPrefix}

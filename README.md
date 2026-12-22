@@ -20,7 +20,7 @@ Mở `WebsiteUrl` của S3. Đăng ký bằng username, email và mật khẩu t
 
 ## Triển khai SAM trên AWS CloudShell
 
-Dùng Lab đã reset, `LabRole` có sẵn và email nhóm. Chọn `us-east-1` (mặc định) hoặc `us-west-2` bằng `--region`. Cần AWS CLI, SAM CLI, Node.js, Git, jq, curl, tar và flock.
+Dùng Learner Lab, `LabRole` có sẵn và email nhóm. Chọn `us-east-1` (mặc định) hoặc `us-west-2` bằng `--region`. Cần AWS CLI, SAM CLI, Node.js, Git, jq, curl, tar và flock.
 
 ```bash
 git clone https://github.com/Skylerz06/Task-Reminder-Scheduling-System.git
@@ -30,9 +30,9 @@ bash scripts/setup_cicd.sh --email 'email-nhom@example.com'
 
 Thay địa chỉ mẫu `email-nhom@example.com` bằng email nhóm.
 
-Pipeline tạo tài khoản Cognito `cicd-test-user` trong lần đầu. Mỗi lần triển khai, script tự đặt mật khẩu ngẫu nhiên, đăng nhập và dùng access token để chạy test qua API Gateway. CloudShell cần quyền `AdminGetUser`, `AdminCreateUser` và `AdminSetUserPassword`. Nếu tài khoản đã bị vô hiệu hóa hoặc email đã xác minh khác với `--email`, script dừng trước khi đổi mật khẩu.
+Pipeline tạo tài khoản Cognito `cicd-test-user` trong lần đầu. Mỗi lần triển khai, script tự đặt mật khẩu ngẫu nhiên, đăng nhập và dùng access token để chạy test qua API Gateway. Nếu tài khoản đã bị vô hiệu hóa hoặc email đã xác minh khác với `--email`, script dừng trước khi đổi mật khẩu.
 
-Các tài khoản cùng email dùng chung đăng ký SNS. Nếu chưa đăng ký, pipeline yêu cầu xác nhận và kiểm tra mỗi 10 giây trong tối đa 5 phút. Nếu log báo `PAUSED`, xác nhận trong thư AWS rồi chạy `bash scripts/deploy.sh`. Bộ test có thể gửi email thật.
+Nếu chưa đăng ký topic với địa chỉ đã nhập, pipeline sẽ yêu cầu xác nhận tối đa 5 phút. Nếu quá thời gian và bị tạm dừng, xác nhận trong thư AWS rồi chạy `bash scripts/deploy.sh`.
 
 ### Quản lý tài khoản
 
@@ -48,6 +48,33 @@ Khi kiểm tra trên Lab, [Bộ lọc SNS](https://docs.aws.amazon.com/sns/lates
 - Sau khi xử lý lỗi, pull commit mới hoặc chạy `bash scripts/deploy.sh` để thử lại.
 - Các script setup từng dịch vụ được giữ để đối chiếu. Không chạy chúng trên cùng tài nguyên với stack SAM.
 
+
+## Giám sát Lambda và SNS
+
+CloudWatch Logs lưu log JSON của các Lambda trong `/aws/lambda/task-reminder-{auth,create,sender}` mặc định 7 ngày. Auth chỉ ghi log. Bốn alarm dưới đây gửi cảnh báo khi có ít nhất một lỗi trong một phút. Khoảng thời gian thiếu dữ liệu được coi là không vượt ngưỡng
+
+| Alarm | Điều kiện |
+|---|---|
+| `task-reminder-create-errors` | Lambda Create gặp lỗi thực thi hoặc timeout |
+| `task-reminder-sender-errors` | Lambda Sender gặp lỗi thực thi hoặc timeout |
+| `task-reminder-publish-failures` | Metric Filter đếm log `PublishReminder` có trạng thái `PUBLISH_FAILED` sau khi SDK kết thúc các lần thử |
+| `task-reminder-sns-failures` | SNS ghi nhận `NumberOfNotificationsFailed` trên topic nhắc việc |
+
+### Thử alarm thủ công trên CloudShell
+
+Sau khi xác nhận subscription cảnh báo, chọn **một** lệnh khi alarm tương ứng đang ở `OK`. Mỗi lần chuyển sang `ALARM` sẽ gửi email cảnh báo đến địa chỉ đã đăng ký.
+
+```bash
+bash tests/test_alarm.sh sender    # Tạo lỗi thực thi Lambda Sender
+bash tests/test_alarm.sh create    # Tạo lỗi thực thi Lambda Create
+bash tests/test_alarm.sh publish   # Mô phỏng trạng thái alarm PublishFailures
+bash tests/test_alarm.sh sns       # Mô phỏng trạng thái alarm giao thư
+```
+
+Script dùng region hiện tại của CloudShell. Có thể truyền region ở cuối lệnh, ví dụ `bash tests/test_alarm.sh sender us-west-2`.
+
+- `sender` và `create` gọi trực tiếp Lambda với event `{}`. Hàm từ chối event trước khi thao tác với reminder. Chờ CloudWatch đánh giá metric `Errors`.
+- `publish` và `sns` dùng `SetAlarmState` để thử đường gửi cảnh báo. Hai lệnh này không tạo lỗi SNS hay kiểm tra Metric Filter.
 
 ## API Endpoints chính
 

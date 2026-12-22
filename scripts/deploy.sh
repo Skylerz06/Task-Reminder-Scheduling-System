@@ -116,9 +116,10 @@ stage="CloudFormation deployment"
 sam deploy --template-file .aws-sam/build/template.yaml --stack-name "$stack" \
     --resolve-s3 --s3-prefix "$stack" --no-confirm-changeset --no-fail-on-empty-changeset \
     --tags Project=TaskReminder Deployment="$stack" \
-    --parameter-overrides "ProjectPrefix=$stack" \
+    --parameter-overrides "ProjectPrefix=$stack" "AlertEmail=$email" \
         "LabRoleArn=arn:aws:iam::$account:role/LabRole"
 echo "CI/CD stack deployed"
+echo "Confirm the $stack-alert SNS subscription in the group inbox on first deployment."
 outputs=$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outputs' --output json)
 output() { jq -er --arg key "$1" '.[] | select(.OutputKey == $key) | .OutputValue' <<< "$outputs"; }
 api=$(output ApiEndpoint)

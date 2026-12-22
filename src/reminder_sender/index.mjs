@@ -173,6 +173,13 @@ async function sendReminder(reminderId, context, isHttp, user) {
       MessageAttributes: { recipientKey: { DataType: "String", StringValue: item.recipientKey.S } },
     }));
   } catch (error) {
+    console.error({
+      operation: "PublishReminder",
+      status: "PUBLISH_FAILED",
+      reminderId,
+      error: error.name,
+      attempts: error.$metadata?.attempts,
+    });
     try {
       await db.send(new UpdateItemCommand({
         TableName: tableName,
@@ -188,7 +195,7 @@ async function sendReminder(reminderId, context, isHttp, user) {
         },
       }));
     } catch (statusError) {
-      console.error(JSON.stringify({ reminderId, operation: "ReleaseLockOnFailure", error: statusError.message }));
+      console.error({ operation: "ReleaseLockOnFailure", reminderId, error: statusError.name });
     }
     throw new HttpError(502, "SNS publish failed: " + error.message);
   }
@@ -215,7 +222,7 @@ async function sendReminder(reminderId, context, isHttp, user) {
     attemptCount: Number(item.attemptCount?.N || 1),
     requestId: lockOwner,
   };
-  console.log(JSON.stringify(record));
+  console.info({ operation: "PublishReminder", ...record });
   return record;
 }
 
@@ -230,7 +237,8 @@ export async function handler(event, context) {
     if (!isHttp) throw error;
     const statusCode = error.statusCode || 500;
     const body = { error: error.message, ...(error instanceof HttpError ? error.extra : {}) };
-    console.error(JSON.stringify({ operation: "SendReminderHttp", statusCode, ...body }));
+    const log = statusCode >= 500 ? console.error : console.warn;
+    log({ operation: "SendReminderHttp", statusCode, error: error.name });
     return jsonResponse(statusCode, body);
   }
 }

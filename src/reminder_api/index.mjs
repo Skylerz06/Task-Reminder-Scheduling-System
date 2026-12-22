@@ -485,7 +485,7 @@ async function createReminder(payload, headerIdempKey, user) {
     attemptCount: 0,
     createdAt: now,
   };
-  console.log(JSON.stringify({ action: "CREATE", reminderId, status, scheduledAtUtc, timezone, dstAmbiguous }));
+  console.info({ operation: "CreateReminder", reminderId, status, scheduledAtUtc, timezone, dstAmbiguous });
   return { replay: false, data };
 }
 
@@ -687,7 +687,7 @@ async function updateReminder(reminderId, payload, ifMatchHeader, userId) {
   }
 
   const result = serializeItem(updated.Attributes);
-  console.log(JSON.stringify({ action: "UPDATE", reminderId, version: result.version, scheduledAtUtc, timezone, dstAmbiguous }));
+  console.info({ operation: "UpdateReminder", reminderId, version: result.version, scheduledAtUtc, timezone, dstAmbiguous });
   return result;
 }
 
@@ -747,12 +747,12 @@ async function cancelReminder(reminderId, userId) {
     }));
   } catch (err) {
     if (err.name !== "ResourceNotFoundException") {
-      console.error(JSON.stringify({ action: "DELETE_SCHEDULE_WARN", reminderId, error: err.message }));
+      console.warn({ operation: "DeleteSchedule", reminderId, error: err.name });
     }
   }
 
   const result = serializeItem(updated.Attributes);
-  console.log(JSON.stringify({ action: "CANCEL", reminderId, version: result.version }));
+  console.info({ operation: "CancelReminder", reminderId, version: result.version });
   return result;
 }
 
@@ -797,7 +797,8 @@ export async function handler(event) {
     if (!isHttp) throw error;
     const statusCode = error.statusCode || 500;
     const body = { error: error.message, ...(error instanceof HttpError ? error.extra : {}) };
-    console.error(JSON.stringify({ operation: "ReminderApiHttp", statusCode, ...body }));
+    const log = statusCode >= 500 ? console.error : console.warn;
+    log({ operation: "ReminderApiHttp", route: event.routeKey, statusCode, error: error.name });
     return jsonResponse(statusCode, body);
   }
 }

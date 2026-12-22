@@ -13,15 +13,18 @@ export async function handler(event) {
       Key: { email: { S: email } },
       ConsistentRead: true,
     }));
-    if (Item?.enabled?.BOOL !== true) throw new Error("Email is not allowed to sign up.");
+    const allowed = Item?.enabled?.BOOL === true;
+    console.info({ operation: "CheckWhitelist", allowed });
+    if (!allowed) throw new Error("Email is not allowed to sign up.");
   }
 
   if (event.triggerSource === "PostConfirmation_ConfirmSignUp" && attrs.email_verified === "true") {
     try {
-      await subscription(attrs.email, true);
+      const { status } = await subscription(attrs.email, true);
+      console.info({ operation: "SubscribeEmail", status });
     } catch (error) {
       // Account confirmation already succeeded. Allow retry from the dashboard.
-      console.error("Subscription request failed", error.name);
+      console.error({ operation: "SubscribeEmail", status: "FAILED", error: error.name });
     }
   }
   return event;
