@@ -13,7 +13,7 @@ done
 [[ $email =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]] || { echo "A valid group email is required." >&2; exit 1; }
 [[ $region == us-east-1 || $region == us-west-2 ]] || { echo "Unsupported region: $region" >&2; exit 1; }
 
-for command in git aws sam node jq tar flock; do
+for command in git aws sam node jq tar flock curl; do
     command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
 done
 

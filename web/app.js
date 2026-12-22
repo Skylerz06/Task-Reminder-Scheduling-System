@@ -65,6 +65,55 @@ const cancelReminderBtn = document.getElementById("cancelReminderBtn");
 const saveBtn = document.getElementById("saveBtn");
 const toastEl = document.getElementById("toast");
 
+const subscriptionPanel = document.getElementById("subscriptionPanel");
+const subscriptionStatus = document.getElementById("subscriptionStatus");
+const subscriptionEmail = document.getElementById("subscriptionEmail");
+const subscriptionHelp = document.getElementById("subscriptionHelp");
+const resendSubscription = document.getElementById("resendSubscription");
+let subscribed = false;
+let authenticated = false;
+
+async function apiFetch(url, options = {}) {
+  let token;
+  try { token = await window.ReminderAuth.accessToken(); } catch (error) {
+    authenticated = false; reminders = []; document.querySelector(".app-shell").hidden = true;
+    document.getElementById("welcome").hidden = false; document.getElementById("authError").textContent = error.message; throw error;
+  }
+  const headers = new Headers(options.headers || {});
+  headers.set("Authorization", "Bearer " + token);
+  return fetch(url, { ...options, headers });
+}
+async function updateSubscription(method = "GET") {
+  subscriptionStatus.textContent = "Đang kiểm tra…";
+  try {
+    const response = await apiFetch(API_BASE + "/subscription", { method });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "HTTP " + response.status);
+    subscribed = data.status === "SUBSCRIBED";
+    subscriptionEmail.textContent = data.email || "";
+    subscriptionStatus.textContent = subscribed ? "Đã đăng ký" : data.status === "PENDING_CONFIRMATION" ? "Đang chờ xác nhận" : "Chưa đăng ký";
+    subscriptionHelp.hidden = subscribed;
+    resendSubscription.hidden = subscribed;
+    createFabBtn.disabled = !subscribed;
+    if (!subscribed) subscriptionPanel.hidden = false;
+  } catch (error) {
+    subscribed = false;
+    createFabBtn.disabled = true;
+    subscriptionPanel.hidden = false;
+    subscriptionStatus.textContent = "Không thể kiểm tra: " + error.message;
+  }
+}
+document.getElementById("subscriptionBtn").addEventListener("click", () => { subscriptionPanel.hidden = false; updateSubscription(); });
+document.getElementById("closeSubscription").addEventListener("click", () => { subscriptionPanel.hidden = true; });
+document.getElementById("refreshSubscription").addEventListener("click", () => updateSubscription());
+resendSubscription.addEventListener("click", () => updateSubscription("POST"));
+document.getElementById("logoutBtn").addEventListener("click", () => window.ReminderAuth.logout());
+for (const [id, signup] of [["loginBtn", false], ["signupBtn", true]]) {
+  document.getElementById(id).addEventListener("click", () => window.ReminderAuth.start(signup).catch(error => {
+    document.getElementById("authError").textContent = error.message;
+  }));
+}
+
 // UI supports UTC+7 (normalized to UTC for AWS backend) and Regional DST
 function populateTzOptions(selectEl) {
   selectEl.innerHTML = `
@@ -303,7 +352,7 @@ function renderHistoryList() {
 
   historyList.innerHTML = reminders.map((item) => {
     const st = item.status || "UNKNOWN";
-    const stKey = ["SCHEDULED", "PUBLISHED", "CANCELLED", "PUBLISH_FAILED", "SCHEDULE_FAILED", "SENDING"].includes(st)
+    const stKey = ["SCHEDULED", "PUBLISHED", "CANCELLED", "PUBLISH_FAILED", "SCHEDULE_FAILED", "SENDING", "SKIPPED_UNSUBSCRIBED"].includes(st)
       ? st
       : "OTHER";
     const times = formatItemScheduleTimes(item);
@@ -396,7 +445,7 @@ function renderCalendar() {
 
     const dayItems = byDate.get(ymd) || [];
     const pillsHtml = dayItems.map(({ item, hm }) => {
-      const statusClass = ["SCHEDULED", "PUBLISHED", "CANCELLED", "PUBLISH_FAILED", "SCHEDULE_FAILED", "SENDING"].includes(item.status)
+      const statusClass = ["SCHEDULED", "PUBLISHED", "CANCELLED", "PUBLISH_FAILED", "SCHEDULE_FAILED", "SENDING", "SKIPPED_UNSUBSCRIBED"].includes(item.status)
         ? `status-${item.status}`
         : "status-OTHER";
       const titleText = item.subject || "(No title)";
@@ -488,6 +537,7 @@ function setFormReadOnly(readOnly) {
 }
 
 function openCreateModal(ymd, anchorEl) {
+  if (!subscribed) { subscriptionPanel.hidden = false; updateSubscription(); return; }
   editingIdInput.value = "";
   editingVersion = null;
   draftIdempotencyKey = generateKey();
@@ -558,7 +608,7 @@ function openEditModal(item, anchorEl) {
   setScheduleMode("exact");
 
   const st = item.status || "UNKNOWN";
-  const stClass = ["SCHEDULED", "PUBLISHED", "CANCELLED", "PUBLISH_FAILED", "SCHEDULE_FAILED"].includes(st)
+  const stClass = ["SCHEDULED", "PUBLISHED", "CANCELLED", "PUBLISH_FAILED", "SCHEDULE_FAILED", "SKIPPED_UNSUBSCRIBED"].includes(st)
     ? `st-${st}`
     : "st-OTHER";
   modalStatusBadge.className = `status-pill ${stClass}`;
@@ -627,7 +677,7 @@ async function fetchReminders(silent = false) {
   const status = statusFilter.value;
   const query = status ? `?status=${encodeURIComponent(status)}` : "";
   try {
-    const res = await fetch(`${API_BASE}/reminders${query}`);
+    const res = await apiFetch(`${API_BASE}/reminders${query}`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (!silent) showToast(data.error || `Không tải được dữ liệu (HTTP ${res.status})`, true);
@@ -663,6 +713,7 @@ reminderForm.addEventListener("submit", async (e) => {
   }
 
   const editingId = editingIdInput.value.trim();
+  if (!editingId && !subscribed) { subscriptionPanel.hidden = false; showModalError("Vui lòng xác nhận đăng ký email trước khi tạo lời nhắc."); return; }
   const selectedUiTz = timezoneSelect.value || VN_TIMEZONE;
   const isDst = selectedUiTz === DST_TIMEZONE;
 
@@ -706,7 +757,7 @@ reminderForm.addEventListener("submit", async (e) => {
   saveBtn.disabled = true;
   saveBtn.textContent = "Saving...";
   try {
-    const res = await fetch(url, { method, headers, body: JSON.stringify(payload) });
+    const res = await apiFetch(url, { method, headers, body: JSON.stringify(payload) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       showModalError(data.error || `Lỗi HTTP ${res.status}`);
@@ -730,12 +781,13 @@ reminderForm.addEventListener("submit", async (e) => {
 });
 
 sendNowBtn.addEventListener("click", async () => {
+  if (!subscribed) { subscriptionPanel.hidden = false; showModalError("Vui lòng xác nhận đăng ký email."); return; }
   const id = editingIdInput.value.trim();
   if (!id) return;
   hideModalError();
   sendNowBtn.disabled = true;
   try {
-    const res = await fetch(`${API_BASE}/reminders/${encodeURIComponent(id)}/send`, { method: "POST" });
+    const res = await apiFetch(`${API_BASE}/reminders/${encodeURIComponent(id)}/send`, { method: "POST" });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       showModalError(data.error || `Lỗi HTTP ${res.status}`);
@@ -759,7 +811,7 @@ cancelReminderBtn.addEventListener("click", async () => {
   hideModalError();
   cancelReminderBtn.disabled = true;
   try {
-    const res = await fetch(`${API_BASE}/reminders/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const res = await apiFetch(`${API_BASE}/reminders/${encodeURIComponent(id)}`, { method: "DELETE" });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       showModalError(data.error || `Lỗi HTTP ${res.status}`);
@@ -899,9 +951,19 @@ document.addEventListener("keydown", (e) => {
 updateLiveClock();
 renderCalendar();
 renderHistoryList();
-fetchReminders(true);
+window.ReminderAuth.init().then(async loggedIn => {
+  if (!loggedIn) return;
+  await window.ReminderAuth.accessToken();
+  authenticated = true;
+  document.getElementById("welcome").hidden = true;
+  document.querySelector(".app-shell").hidden = false;
+  await updateSubscription();
+  await fetchReminders(true);
+}).catch(error => {
+  document.getElementById("authError").textContent = error.message;
+});
 
 setInterval(() => {
   updateLiveClock();
-  fetchReminders(true);
+  if (authenticated) fetchReminders(true);
 }, 15000);

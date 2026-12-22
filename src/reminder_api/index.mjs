@@ -4,7 +4,7 @@ import {
   PutItemCommand,
   UpdateItemCommand,
   GetItemCommand,
-  ScanCommand,
+  QueryCommand,
 } from "@aws-sdk/client-dynamodb";
 import {
   SchedulerClient,
@@ -13,6 +13,7 @@ import {
   DeleteScheduleCommand,
   GetScheduleCommand,
 } from "@aws-sdk/client-scheduler";
+import { identity, subscription, isSubscribed } from "../common/subscription.mjs";
 
 const db = new DynamoDBClient({});
 const scheduler = new SchedulerClient({});
@@ -375,7 +376,7 @@ async function resolveExistingIdempotency(reminderId, requestHash) {
   return { replay: true, data: { ...serializeItem(item), idempotentReplay: true } };
 }
 
-async function createReminder(payload, headerIdempKey) {
+async function createReminder(payload, headerIdempKey, user) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new HttpError(400, "Request payload must be a JSON object.");
   }
@@ -387,11 +388,14 @@ async function createReminder(payload, headerIdempKey) {
   const { scheduledAtUtc, scheduledAtLocal, timezone, dstAmbiguous, expression } = resolveScheduleTime(payload);
 
   const idempotencyKey = validateIdempotencyKey(headerIdempKey ?? payload.idempotencyKey);
-  const reminderId = idempotencyKey ? generateReminderId(idempotencyKey) : randomUUID();
+  if (!await isSubscribed(user.recipientKey)) throw new HttpError(409, "Email subscription is not confirmed.");
+  const reminderId = idempotencyKey ? generateReminderId(JSON.stringify([user.userId, idempotencyKey])) : randomUUID();
   const now = new Date().toISOString();
   const scheduleName = prefix + "-job-" + reminderId;
   const item = {
     reminderId: { S: reminderId },
+    userId: { S: user.userId },
+    recipientKey: { S: user.recipientKey },
     scheduledAtUtc: { S: scheduledAtUtc },
     scheduledAtLocal: { S: scheduledAtLocal },
     timezone: { S: timezone },
@@ -485,12 +489,15 @@ async function createReminder(payload, headerIdempKey) {
   return { replay: false, data };
 }
 
-async function listReminders(statusFilter) {
+async function listReminders(statusFilter, userId) {
   const items = [];
   let exclusiveStartKey;
   do {
-    const res = await db.send(new ScanCommand({
+    const res = await db.send(new QueryCommand({
       TableName: tableName,
+      IndexName: "userId-index",
+      KeyConditionExpression: "userId = :user",
+      ExpressionAttributeValues: { ":user": { S: userId } },
       ExclusiveStartKey: exclusiveStartKey,
     }));
     for (const raw of res.Items ?? []) {
@@ -507,20 +514,20 @@ async function listReminders(statusFilter) {
   return { count: items.length, allowedTimezones: [...ALLOWED_TIMEZONES], items };
 }
 
-async function getReminder(reminderId) {
+async function getReminder(reminderId, userId) {
   validateUuid(reminderId);
   const res = await db.send(new GetItemCommand({
     TableName: tableName,
     Key: { reminderId: { S: reminderId } },
     ConsistentRead: true,
   }));
-  if (!res.Item || res.Item.recordType?.S === "IDEMPOTENCY") {
+  if (!res.Item || res.Item.userId?.S !== userId) {
     throw new HttpError(404, "Reminder not found: " + reminderId);
   }
   return serializeItem(res.Item);
 }
 
-async function updateReminder(reminderId, payload, ifMatchHeader) {
+async function updateReminder(reminderId, payload, ifMatchHeader, userId) {
   validateUuid(reminderId);
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new HttpError(400, "Request payload must be a JSON object.");
@@ -553,7 +560,7 @@ async function updateReminder(reminderId, payload, ifMatchHeader) {
     ConsistentRead: true,
   }));
   const current = currentRes.Item;
-  if (!current || current.recordType?.S === "IDEMPOTENCY") {
+  if (!current || current.userId?.S !== userId) {
     throw new HttpError(404, "Reminder not found: " + reminderId);
   }
   if (current.status?.S !== "SCHEDULED") {
@@ -619,7 +626,8 @@ async function updateReminder(reminderId, payload, ifMatchHeader) {
     values[":message"] = { S: payload.message.trim() };
   }
 
-  let condition = "attribute_exists(reminderId) AND #status = :scheduled";
+  values[":owner"] = { S: userId };
+  let condition = "attribute_exists(reminderId) AND userId = :owner AND #status = :scheduled";
   if (expectedVersion !== undefined) {
     values[":expected"] = { N: String(expectedVersion) };
     if (expectedVersion === 1) {
@@ -683,7 +691,7 @@ async function updateReminder(reminderId, payload, ifMatchHeader) {
   return result;
 }
 
-async function cancelReminder(reminderId) {
+async function cancelReminder(reminderId, userId) {
   validateUuid(reminderId);
   const now = new Date().toISOString();
 
@@ -693,10 +701,11 @@ async function cancelReminder(reminderId) {
       TableName: tableName,
       Key: { reminderId: { S: reminderId } },
       UpdateExpression: "SET #status = :cancelled, cancelledAt = :now, updatedAt = :now, #ver = if_not_exists(#ver, :one) + :one",
-      ConditionExpression: "attribute_exists(reminderId) AND #status IN (:creating, :scheduled, :unknown, :failed)",
+      ConditionExpression: "attribute_exists(reminderId) AND userId = :owner AND #status IN (:creating, :scheduled, :unknown, :failed)",
       ExpressionAttributeNames: { "#status": "status", "#ver": "version" },
       ExpressionAttributeValues: {
         ":cancelled": { S: "CANCELLED" },
+        ":owner": { S: userId },
         ":creating": { S: "CREATING" },
         ":scheduled": { S: "SCHEDULED" },
         ":unknown": { S: "SCHEDULE_UNKNOWN" },
@@ -714,7 +723,7 @@ async function cancelReminder(reminderId) {
       ConsistentRead: true,
     }));
     const current = currentRes.Item;
-    if (!current || current.recordType?.S === "IDEMPOTENCY") {
+    if (!current || current.userId?.S !== userId) {
       throw new HttpError(404, "Reminder not found: " + reminderId);
     }
     const st = current.status?.S;
@@ -750,40 +759,43 @@ async function cancelReminder(reminderId) {
 export async function handler(event) {
   const isHttp = Boolean(event && event.requestContext && event.requestContext.http);
   try {
-    if (!isHttp) {
-      const { data } = await createReminder(event, undefined);
-      return data;
-    }
+    if (!isHttp) throw new Error("HTTP invocation required.");
+    const user = await identity(event);
 
     const method = event.requestContext.http.method;
     const reminderId = event.pathParameters?.reminderId;
+    if (event.rawPath === "/subscription") {
+      if (method === "GET") return jsonResponse(200, await subscription(user.email, false));
+      if (method === "POST") return jsonResponse(200, await subscription(user.email, true, true));
+      return jsonResponse(404, { error: "Route not found." });
+    }
 
     if (method === "GET" && !reminderId) {
       const statusFilter = event.queryStringParameters?.status || undefined;
-      return jsonResponse(200, await listReminders(statusFilter));
+      return jsonResponse(200, await listReminders(statusFilter, user.userId));
     }
     if (method === "GET" && reminderId) {
-      return jsonResponse(200, await getReminder(reminderId));
+      return jsonResponse(200, await getReminder(reminderId, user.userId));
     }
     if (method === "POST" && !reminderId) {
       const payload = parseHttpBody(event);
       const headerKey = getHeaderCaseInsensitive(event.headers, "idempotency-key");
-      const { replay, data } = await createReminder(payload, headerKey);
+      const { replay, data } = await createReminder(payload, headerKey, user);
       return jsonResponse(replay ? 200 : 201, data, replay ? { "x-idempotent-replay": "true" } : {});
     }
     if (method === "PUT" && reminderId) {
       const payload = parseHttpBody(event);
       const ifMatch = getHeaderCaseInsensitive(event.headers, "if-match");
-      return jsonResponse(200, await updateReminder(reminderId, payload, ifMatch));
+      return jsonResponse(200, await updateReminder(reminderId, payload, ifMatch, user.userId));
     }
     if (method === "DELETE" && reminderId) {
-      return jsonResponse(200, await cancelReminder(reminderId));
+      return jsonResponse(200, await cancelReminder(reminderId, user.userId));
     }
 
     return jsonResponse(404, { error: "Route not found." });
   } catch (error) {
     if (!isHttp) throw error;
-    const statusCode = error instanceof HttpError ? error.statusCode : 500;
+    const statusCode = error.statusCode || 500;
     const body = { error: error.message, ...(error instanceof HttpError ? error.extra : {}) };
     console.error(JSON.stringify({ operation: "ReminderApiHttp", statusCode, ...body }));
     return jsonResponse(statusCode, body);

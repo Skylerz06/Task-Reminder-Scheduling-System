@@ -15,6 +15,7 @@ if [[ $(git branch --show-current) != "$branch" || $sha != "$(git rev-parse "ori
     exit 1
 fi
 email=$(<"$dir/email")
+email=${email,,}
 account=$(<"$dir/account")
 region=$(<"$dir/region")
 export AWS_REGION="$region" AWS_DEFAULT_REGION="$region" AWS_PAGER='' SAM_CLI_TELEMETRY=0
@@ -67,37 +68,103 @@ stage="CloudFormation deployment"
 sam deploy --template-file .aws-sam/build/template.yaml --stack-name "$stack" \
     --resolve-s3 --s3-prefix "$stack" --no-confirm-changeset --no-fail-on-empty-changeset \
     --tags Project=TaskReminder Deployment="$stack" \
-    --parameter-overrides "ProjectPrefix=$stack" "NotificationEmail=$email" \
+    --parameter-overrides "ProjectPrefix=$stack" \
         "LabRoleArn=arn:aws:iam::$account:role/LabRole"
 echo "CI/CD stack deployed"
 outputs=$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outputs' --output json)
 output() { jq -er --arg key "$1" '.[] | select(.OutputKey == $key) | .OutputValue' <<< "$outputs"; }
 api=$(output ApiEndpoint)
 bucket=$(output WebsiteBucket)
-topic=$(output TopicArn)
+website=$(output WebsiteUrl)
+client=$(output ClientId)
+pool=$(output UserPoolId)
+domain=$(output CognitoDomain)
+whitelist=$(output WhitelistTableName)
 group=$(output PipelineLogGroupName)
+
+stage="whitelist initialization"
+# Keep the marker even when the administrator removes the initial address.
+seed=$(aws dynamodb get-item --table-name "$whitelist" --consistent-read \
+    --key '{"email":{"S":"#seed"}}' --query Item.email.S --output text)
+if [[ $seed == None ]]; then
+    jq -n --arg table "$whitelist" --arg email "$email" '
+        ["#seed", $email] | map({Put: {
+            TableName: $table, ConditionExpression: "attribute_not_exists(email)",
+            Item: {email: {S: .}, enabled: {BOOL: (. == $email)}}
+        }})' > seed.json
+    aws dynamodb transact-write-items --transact-items file://seed.json
+    echo "CI/CD whitelist initialized"
+fi
 
 stage="website upload"
 tz=America/New_York
 if [[ $region == us-west-2 ]]; then tz=America/Los_Angeles; fi
 jq -nr --arg api "$api" --arg region "$region" --arg tz "$tz" \
-    '"window.APP_CONFIG = " + ({apiBaseUrl:$api, region:$region, dstTimezone:$tz}|tojson) + ";"' > web/config.js
+    --arg clientId "$client" --arg userPoolId "$pool" --arg websiteUrl "$website" --arg cognitoDomain "$domain" \
+    '"window.APP_CONFIG = " + ({apiBaseUrl:$api, region:$region, dstTimezone:$tz,
+      clientId:$clientId, userPoolId:$userPoolId, websiteUrl:$websiteUrl, cognitoDomain:$cognitoDomain}|tojson) + ";"' > web/config.js
 aws s3 sync web/ "s3://$bucket/" --exclude '.gitkeep' --only-show-errors
-website=$(output WebsiteUrl)
 echo "CI/CD website deployed $website"
 echo "CI/CD API $api"
 
-stage="SNS verification"
-subscriptions=$(aws sns list-subscriptions-by-topic --topic-arn "$topic" --output json)
-if ! jq -e --arg email "$email" '
-    .Subscriptions | length == 1 and .[0].Protocol == "email" and
-    .[0].Endpoint == $email and (.[0].SubscriptionArn | startswith("arn:"))
-' <<< "$subscriptions" >/dev/null; then
-    echo "CI/CD tests paused. Confirm the group email as the only SNS subscription, then run bash scripts/deploy.sh"
-    exit 0
+stage="Cognito test account"
+username=cicd-test-user
+user_args=(--user-pool-id "$pool" --username "$username")
+if profile=$(aws cognito-idp admin-get-user "${user_args[@]}" --output json 2>user.err); then
+    if ! jq -e --arg email "$email" '
+        .Enabled and any(.UserAttributes[]; .Name == "email" and .Value == $email)
+        and any(.UserAttributes[]; .Name == "email_verified" and .Value == "true")
+    ' <<< "$profile" >/dev/null; then
+        echo "CI/CD test account disabled or verified email does not match. Password unchanged."
+        exit 1
+    fi
+elif grep -q 'UserNotFoundException' user.err; then
+    aws cognito-idp admin-create-user "${user_args[@]}" --message-action SUPPRESS \
+        --user-attributes "Name=email,Value=$email" Name=email_verified,Value=true >/dev/null
+else
+    cat user.err >&2
+    exit 1
 fi
 
+stage="Cognito authentication"
+# Pass secrets through stdin, outside command arguments and deployment logs.
+password=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("hex") + "Aa1!")')
+printf '%s' "$password" | aws cognito-idp admin-set-user-password "${user_args[@]}" \
+    --password file:///dev/stdin --permanent
+token=$(printf '%s' "$password" | jq -Rs --arg user "$username" '{USERNAME:$user, PASSWORD:.}' |
+    aws cognito-idp initiate-auth --client-id "$client" --auth-flow USER_PASSWORD_AUTH \
+        --auth-parameters file:///dev/stdin --output json |
+    jq -er '.AuthenticationResult.AccessToken | select(type == "string" and length > 0)')
+unset password
+echo "CI/CD Cognito login passed"
+
+stage="SNS verification"
+subscription_status() {
+    printf 'Authorization: Bearer %s\n' "$token" |
+        curl -fsS --max-time 30 -H @- -X "$1" "$api/subscription" | jq -er '.status'
+}
+deadline=$((SECONDS + 300))
+status=$(subscription_status GET)
+if [[ $status == NOT_SUBSCRIBED ]]; then
+    status=$(subscription_status POST)
+fi
+while true; do
+    if [[ $status == SUBSCRIBED ]]; then
+        echo "CI/CD SNS subscription confirmed"
+        break
+    fi
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+        echo "CI/CD PAUSED: confirm the group email, then run bash scripts/deploy.sh"
+        exit 0
+    fi
+    echo "Waiting for SNS confirmation ($remaining seconds remaining)"
+    sleep "$((remaining < 10 ? remaining : 10))"
+    status=$(subscription_status GET)
+done
+
 stage="integration tests"
-node tests/test_api_concurrency.mjs "$api" "$region"
+ACCESS_TOKEN="$token" node tests/test_api_concurrency.mjs "$api" "$region"
+unset token
 echo "$sha" > "$dir/success"
 echo "CI/CD SUCCESS: integration tests passed"

@@ -6,8 +6,6 @@ Parameters:
     Type: String
     Default: task-reminder
     AllowedPattern: '^[a-z0-9][a-z0-9-]{0,22}$'
-  NotificationEmail:
-    Type: String
   LabRoleArn:
     Type: String
   LogRetentionDays:
@@ -31,8 +29,16 @@ Resources:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
         - {AttributeName: reminderId, AttributeType: S}
+        - {AttributeName: userId, AttributeType: S}
+        - {AttributeName: scheduledAtUtc, AttributeType: S}
       KeySchema:
         - {AttributeName: reminderId, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: userId-index
+          KeySchema:
+            - {AttributeName: userId, KeyType: HASH}
+            - {AttributeName: scheduledAtUtc, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
       Tags:
         - {Key: Project, Value: TaskReminder}
         - {Key: Deployment, Value: !Ref ProjectPrefix}
@@ -43,12 +49,87 @@ Resources:
       Tags:
         - {Key: Project, Value: TaskReminder}
         - {Key: Deployment, Value: !Ref ProjectPrefix}
-  EmailSubscription:
-    Type: AWS::SNS::Subscription
+  WhitelistTable:
+    Type: AWS::DynamoDB::Table
     Properties:
-      TopicArn: !Ref ReminderTopic
-      Protocol: email
-      Endpoint: !Ref NotificationEmail
+      TableName: !Sub '${ProjectPrefix}-whitelist'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: email, AttributeType: S}
+      KeySchema:
+        - {AttributeName: email, KeyType: HASH}
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ProjectPrefix}-auth'
+      Role: !Ref LabRoleArn
+      CodeUri: src/
+      Handler: auth/index.handler
+      Environment:
+        Variables:
+          WHITELIST_TABLE: !Ref WhitelistTable
+          SNS_TOPIC_ARN: !Ref ReminderTopic
+  AuthLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ProjectPrefix}-auth'
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${ProjectPrefix}-users'
+      UserPoolTier: ESSENTIALS
+      UsernameConfiguration: {CaseSensitive: false}
+      AutoVerifiedAttributes: [email]
+      Schema:
+        - {Name: email, Required: true, Mutable: false}
+      LambdaConfig:
+        PreSignUp: !GetAtt AuthFunction.Arn
+        PostConfirmation: !GetAtt AuthFunction.Arn
+      UserPoolTags:
+        Project: TaskReminder
+        Deployment: !Ref ProjectPrefix
+  CognitoInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AuthFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub '${ProjectPrefix}-client'
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      SupportedIdentityProviders: [COGNITO]
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email, aws.cognito.signin.user.admin]
+      CallbackURLs:
+        - !Sub 'https://${ProjectPrefix}-web-${AWS::AccountId}-${AWS::Region}.s3.${AWS::Region}.${AWS::URLSuffix}/index.html'
+      LogoutURLs:
+        - !Sub 'https://${ProjectPrefix}-web-${AWS::AccountId}-${AWS::Region}.s3.${AWS::Region}.${AWS::URLSuffix}/index.html'
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Sub '${ProjectPrefix}-${AWS::AccountId}-${AWS::Region}'
+      ManagedLoginVersion: 2
+  ManagedLoginBranding:
+    Type: AWS::Cognito::ManagedLoginBranding
+    DependsOn: UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientId: !Ref UserPoolClient
+      UseCognitoProvidedValues: true
   ScheduleGroup:
     Type: AWS::Scheduler::ScheduleGroup
     Properties:
@@ -60,11 +141,25 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       Name: !Sub '${ProjectPrefix}-api'
+      RouteSettings:
+        'POST /subscription':
+          ThrottlingBurstLimit: 2
+          ThrottlingRateLimit: 0.1
       CorsConfiguration:
-        AllowOrigins: ['*']
+        AllowOrigins:
+          - !Sub 'https://${ProjectPrefix}-web-${AWS::AccountId}-${AWS::Region}.s3.${AWS::Region}.${AWS::URLSuffix}'
         AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
-        AllowHeaders: [content-type, idempotency-key]
+        AllowHeaders: [authorization, content-type, idempotency-key, if-match]
         MaxAge: 300
+      Auth:
+        DefaultAuthorizer: CognitoAuthorizer
+        Authorizers:
+          CognitoAuthorizer:
+            IdentitySource: '$request.header.Authorization'
+            JwtConfiguration:
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${UserPool}'
+              audience: [!Ref UserPoolClient]
+            AuthorizationScopes: [aws.cognito.signin.user.admin]
       Tags:
         Project: TaskReminder
         Deployment: !Ref ProjectPrefix
@@ -73,11 +168,13 @@ Resources:
     Properties:
       FunctionName: !Sub '${ProjectPrefix}-sender'
       Role: !Ref LabRoleArn
-      CodeUri: src/reminder_sender/
+      CodeUri: src/
+      Handler: reminder_sender/index.handler
       Environment:
         Variables:
           TABLE_NAME: !Ref ReminderTable
           SNS_TOPIC_ARN: !Ref ReminderTopic
+          RESOURCE_PREFIX: !Ref ProjectPrefix
       Events:
         Send:
           Type: HttpApi
@@ -90,7 +187,8 @@ Resources:
     Properties:
       FunctionName: !Sub '${ProjectPrefix}-create'
       Role: !Ref LabRoleArn
-      CodeUri: src/reminder_api/
+      CodeUri: src/
+      Handler: reminder_api/index.handler
       Environment:
         Variables:
           TABLE_NAME: !Ref ReminderTable
@@ -98,6 +196,7 @@ Resources:
           SENDER_FUNCTION_ARN: !GetAtt SenderFunction.Arn
           SCHEDULER_ROLE_ARN: !Ref LabRoleArn
           RESOURCE_PREFIX: !Ref ProjectPrefix
+          SNS_TOPIC_ARN: !Ref ReminderTopic
       Events:
         Create:
           Type: HttpApi
@@ -129,6 +228,18 @@ Resources:
             ApiId: !Ref ReminderApi
             Path: /reminders/{reminderId}
             Method: DELETE
+        SubscriptionGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReminderApi
+            Path: /subscription
+            Method: GET
+        SubscriptionPost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReminderApi
+            Path: /subscription
+            Method: POST
   CreateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -157,9 +268,6 @@ Resources:
     Type: AWS::S3::Bucket
     Properties:
       BucketName: !Sub '${ProjectPrefix}-web-${AWS::AccountId}-${AWS::Region}'
-      WebsiteConfiguration:
-        IndexDocument: index.html
-        ErrorDocument: index.html
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         IgnorePublicAcls: true
@@ -175,6 +283,12 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub '${WebsiteBucket.Arn}/*'
+            Condition:
+              Bool: {'aws:SecureTransport': 'false'}
           - Effect: Allow
             Principal: '*'
             Action: s3:GetObject
@@ -185,8 +299,16 @@ Outputs:
   WebsiteBucket:
     Value: !Ref WebsiteBucket
   WebsiteUrl:
-    Value: !GetAtt WebsiteBucket.WebsiteURL
+    Value: !Sub 'https://${WebsiteBucket.RegionalDomainName}/index.html'
   TopicArn:
     Value: !Ref ReminderTopic
   PipelineLogGroupName:
     Value: !Ref PipelineLogGroup
+  WhitelistTableName:
+    Value: !Ref WhitelistTable
+  UserPoolId:
+    Value: !Ref UserPool
+  ClientId:
+    Value: !Ref UserPoolClient
+  CognitoDomain:
+    Value: !Sub 'https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com'

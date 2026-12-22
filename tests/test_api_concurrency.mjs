@@ -24,6 +24,8 @@ async function req(method, path, { body, headers = {}, rawBody } = {}) {
     payload = JSON.stringify(body);
     reqHeaders["Content-Type"] = "application/json";
   }
+  if (!process.env.ACCESS_TOKEN) throw new Error("ACCESS_TOKEN is required");
+  reqHeaders.Authorization = "Bearer " + process.env.ACCESS_TOKEN;
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     headers: reqHeaders,

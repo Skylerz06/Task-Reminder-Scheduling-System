@@ -849,3 +849,17 @@ html, body {
   .detail-meta,
   .modal-alert { padding-left: 0; margin-left: 0; }
 }
+
+[hidden] { display: none !important; }
+.welcome { min-height: 100vh; display: grid; place-items: center; padding: 28px; background: radial-gradient(circle at 15% 15%, #dbeafe, transparent 38%), linear-gradient(135deg, #f8fbff, #eef4fd); }
+.welcome-card { width: min(100%, 500px); padding: clamp(30px, 6vw, 58px); background: white; border: 1px solid #e2eaf5; border-radius: 28px; box-shadow: 0 22px 70px #294b8020; }
+.welcome-mark { display: grid; place-items: center; width: 54px; height: 54px; border-radius: 17px; color: white; font-size: 27px; background: #1a73e8; box-shadow: 0 8px 20px #1a73e840; }
+.welcome-kicker { margin: 28px 0 12px; color: #1a73e8; font-size: 12px; font-weight: 700; letter-spacing: .15em; }
+.welcome-card h1 { margin: 0 0 18px; font-size: clamp(30px, 5vw, 42px); line-height: 1.15; color: #182b4c; }
+.welcome-card > p:not(.welcome-kicker) { color: #62748c; line-height: 1.6; }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.auth-error { color: #b42318 !important; }
+.subscription-panel { position: fixed; top: 80px; right: 24px; z-index: 1000; width: min(380px, calc(100vw - 32px)); padding: 24px; border: 1px solid #dce6f4; border-radius: 18px; background: white; box-shadow: 0 18px 45px #23395730; }
+.subscription-panel h2 { margin: 0 0 16px; font-size: 20px; }
+.subscription-panel p { color: #4f6279; line-height: 1.5; overflow-wrap: anywhere; }
+.subscription-close { float: right; border: 0; background: transparent; font-size: 24px; cursor: pointer; }

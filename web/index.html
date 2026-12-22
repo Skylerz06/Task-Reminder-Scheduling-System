@@ -7,7 +7,20 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <main id="welcome" class="welcome">
+    <div class="welcome-card">
+      <span class="welcome-mark">✓</span>
+      <p class="welcome-kicker">TASK REMINDER</p>
+      <h1>Ghi nhớ những điều quan trọng.</h1>
+      <p>Sắp xếp lời nhắc của riêng bạn và nhận thông báo qua email đúng lúc.</p>
+      <div class="welcome-actions">
+        <button id="loginBtn" class="btn-create" type="button">Đăng nhập</button>
+        <button id="signupBtn" class="btn-outline" type="button">Đăng ký</button>
+      </div>
+      <p id="authError" class="auth-error" role="alert"></p>
+    </div>
+  </main>
+  <div class="app-shell" hidden>
     <!-- Top Google Calendar-style toolbar -->
     <header class="topbar">
       <div class="topbar-left">
@@ -58,6 +71,8 @@
       </div>
 
       <div class="topbar-right">
+        <button type="button" id="subscriptionBtn" class="btn-outline">Thông báo</button>
+        <button type="button" id="logoutBtn" class="btn-outline">Đăng xuất</button>
         <span id="liveClock" class="clock-chip" title="Thời gian hiện tại theo múi giờ đang hiển thị">UTC+7 --:--</span>
 
         <select id="viewTimezoneSelect" class="toolbar-select" title="Múi giờ hiển thị lịch"></select>
@@ -68,6 +83,7 @@
           <option value="PUBLISHED">Published</option>
           <option value="CANCELLED">Cancelled</option>
           <option value="PUBLISH_FAILED">Failed</option>
+          <option value="SKIPPED_UNSUBSCRIBED">Không gửi</option>
         </select>
 
         <button type="button" id="refreshBtn" class="icon-btn" title="Làm mới dữ liệu từ DynamoDB" aria-label="Refresh">
@@ -112,6 +128,18 @@
       </main>
     </div>
   </div>
+
+  <section id="subscriptionPanel" class="subscription-panel" hidden aria-labelledby="subscriptionTitle">
+    <button type="button" id="closeSubscription" class="subscription-close" aria-label="Đóng">×</button>
+    <h2 id="subscriptionTitle">Thông báo qua email</h2>
+    <p id="subscriptionEmail"></p>
+    <p id="subscriptionStatus" aria-live="polite">Đang kiểm tra…</p>
+    <p id="subscriptionHelp">Mở email từ AWS Notifications và chọn Confirm subscription. Sau đó làm mới trạng thái.</p>
+    <div class="welcome-actions">
+      <button id="refreshSubscription" class="btn-outline" type="button">Làm mới</button>
+      <button id="resendSubscription" class="btn-outline" type="button">Gửi lại yêu cầu</button>
+    </div>
+  </section>
 
   <!-- Floating Google Calendar-style Modal / Popover -->
   <div id="modalBackdrop" class="modal-backdrop hidden" aria-hidden="true"></div>
@@ -238,6 +266,7 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="config.js"></script>
+  <script src="auth.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

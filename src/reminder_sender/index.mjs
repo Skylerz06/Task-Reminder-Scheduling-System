@@ -1,5 +1,6 @@
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { SNSClient, PublishCommand } from "@aws-sdk/client-sns";
+import { identity, isSubscribed } from "../common/subscription.mjs";
 
 const db = new DynamoDBClient({});
 // Standard retry mode in AWS SDK v3 uses exponential backoff with jitter
@@ -83,11 +84,39 @@ async function claimForSending(reminderId, lockOwner) {
   }
 }
 
-async function sendReminder(reminderId, context, isHttp) {
+async function sendReminder(reminderId, context, isHttp, user) {
   if (typeof reminderId !== "string" || !UUID_PATTERN.test(reminderId)) {
     throw new HttpError(400, "Expected a valid reminderId UUID.");
   }
 
+  const current = await db.send(new GetItemCommand({
+    TableName: tableName, Key: { reminderId: { S: reminderId } }, ConsistentRead: true,
+  }));
+  if (!current.Item || (isHttp && current.Item.userId?.S !== user.userId)) {
+    throw new HttpError(404, "Reminder not found: " + reminderId);
+  }
+  const recipientKey = current.Item.recipientKey?.S;
+  if (!recipientKey) throw new Error("Reminder has no recipient key.");
+  if (!await isSubscribed(recipientKey)) {
+    if (isHttp) throw new HttpError(409, "Email subscription is not confirmed.");
+    try {
+      await db.send(new UpdateItemCommand({
+        TableName: tableName, Key: { reminderId: { S: reminderId } },
+        UpdateExpression: "SET #status = :skipped, updatedAt = :now",
+        ConditionExpression: "#status = :scheduled",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":skipped": { S: "SKIPPED_UNSUBSCRIBED" },
+          ":scheduled": { S: "SCHEDULED" },
+          ":now": { S: new Date().toISOString() },
+        },
+      }));
+      return { reminderId, status: "SKIPPED_UNSUBSCRIBED", skipped: true };
+    } catch (error) {
+      if (error.name !== "ConditionalCheckFailedException") throw error;
+      return { reminderId, skipped: true, reason: "STATE_CHANGED" };
+    }
+  }
   const lockOwner = context.awsRequestId || ("req-" + Date.now());
   const { claimed, item } = await claimForSending(reminderId, lockOwner);
 
@@ -141,6 +170,7 @@ async function sendReminder(reminderId, context, isHttp) {
       TopicArn: process.env.SNS_TOPIC_ARN,
       Subject: subject,
       Message: message,
+      MessageAttributes: { recipientKey: { DataType: "String", StringValue: item.recipientKey.S } },
     }));
   } catch (error) {
     try {
@@ -193,11 +223,12 @@ export async function handler(event, context) {
   const isHttp = Boolean(event && event.requestContext && event.requestContext.http);
   try {
     const reminderId = extractReminderId(event, isHttp);
-    const record = await sendReminder(reminderId, context, isHttp);
+    const user = isHttp ? await identity(event) : null;
+    const record = await sendReminder(reminderId, context, isHttp, user);
     return isHttp ? jsonResponse(200, record) : record;
   } catch (error) {
     if (!isHttp) throw error;
-    const statusCode = error instanceof HttpError ? error.statusCode : 500;
+    const statusCode = error.statusCode || 500;
     const body = { error: error.message, ...(error instanceof HttpError ? error.extra : {}) };
     console.error(JSON.stringify({ operation: "SendReminderHttp", statusCode, ...body }));
     return jsonResponse(statusCode, body);
