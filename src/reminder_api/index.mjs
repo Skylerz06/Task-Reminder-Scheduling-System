@@ -308,6 +308,7 @@ function serializeItem(item) {
     updatedAt: item.updatedAt?.S ?? null,
     publishedAt: item.publishedAt?.S ?? null,
     cancelledAt: item.cancelledAt?.S ?? null,
+    overdueAlertedAt: item.overdueAlertedAt?.S ?? null,
     snsMessageId: item.snsMessageId?.S ?? null,
     lastError: item.lastError?.S ?? null,
   };
@@ -642,7 +643,7 @@ async function updateReminder(reminderId, payload, ifMatchHeader, userId) {
     updated = await db.send(new UpdateItemCommand({
       TableName: tableName,
       Key: { reminderId: { S: reminderId } },
-      UpdateExpression: "SET " + sets.join(", "),
+      UpdateExpression: "SET " + sets.join(", ") + (timeChanged ? " REMOVE overdueAlertedAt" : ""),
       ConditionExpression: condition,
       ExpressionAttributeNames: names,
       ExpressionAttributeValues: values,

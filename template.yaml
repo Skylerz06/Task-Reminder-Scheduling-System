@@ -15,6 +15,12 @@ Parameters:
     Type: Number
     Default: 7
     AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365]
+  OverdueThresholdMinutes:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 1440
+    Description: Minutes past scheduledAtUtc before an undelivered reminder is flagged overdue
 Globals:
   Function:
     Runtime: nodejs22.x
@@ -274,6 +280,35 @@ Resources:
       Tags:
         - {Key: Project, Value: TaskReminder}
         - {Key: Deployment, Value: !Ref ProjectPrefix}
+  SlaMonitorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ProjectPrefix}-sla-monitor'
+      Role: !Ref LabRoleArn
+      CodeUri: src/
+      Handler: sla_monitor/index.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ReminderTable
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          METRIC_NAMESPACE: TaskReminder
+          OVERDUE_THRESHOLD_MINUTES: !Sub '${OverdueThresholdMinutes}'
+      Events:
+        SlaCheck:
+          Type: Schedule
+          Properties:
+            Name: !Sub '${ProjectPrefix}-sla-check'
+            Description: Check for overdue reminders every 5 minutes
+            Schedule: rate(5 minutes)
+            Enabled: true
+  SlaMonitorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ProjectPrefix}-sla-monitor'
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
   PublishFailureMetricFilter:
     Type: AWS::Logs::MetricFilter
     Properties:
@@ -362,6 +397,44 @@ Resources:
       Tags:
         - {Key: Project, Value: TaskReminder}
         - {Key: Deployment, Value: !Ref ProjectPrefix}
+  SlaMonitorErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-sla-monitor-errors'
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SlaMonitorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
+  OverdueRemindersAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-overdue-reminders'
+      AlarmDescription: Triggers when one or more reminders are overdue past the SLA threshold
+      Namespace: TaskReminder
+      MetricName: OverdueReminders
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      Tags:
+        - {Key: Project, Value: TaskReminder}
+        - {Key: Deployment, Value: !Ref ProjectPrefix}
   PipelineLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -408,6 +481,10 @@ Outputs:
     Value: !Sub 'https://${WebsiteBucket.RegionalDomainName}/index.html'
   TopicArn:
     Value: !Ref ReminderTopic
+  AlertTopicArn:
+    Value: !Ref AlertTopic
+  SlaMonitorFunctionName:
+    Value: !Ref SlaMonitorFunction
   PipelineLogGroupName:
     Value: !Ref PipelineLogGroup
   WhitelistTableName:

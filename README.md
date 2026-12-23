@@ -49,31 +49,38 @@ Khi kiểm tra trên Lab, [Bộ lọc SNS](https://docs.aws.amazon.com/sns/lates
 - Các script setup từng dịch vụ được giữ để đối chiếu. Không chạy chúng trên cùng tài nguyên với stack SAM.
 
 
-## Giám sát Lambda và SNS
+## Giám sát Lambda, SNS và phát hiện Reminder quá hạn (SLA Monitor)
 
-CloudWatch Logs lưu log JSON của các Lambda trong `/aws/lambda/task-reminder-{auth,create,sender}` mặc định 7 ngày. Auth chỉ ghi log. Bốn alarm dưới đây gửi cảnh báo khi có ít nhất một lỗi trong một phút. Khoảng thời gian thiếu dữ liệu được coi là không vượt ngưỡng
+CloudWatch Logs lưu log JSON của các Lambda trong `/aws/lambda/task-reminder-{auth,create,sender,sla-monitor}` mặc định 7 ngày. Auth chỉ ghi log. EventBridge Rule `task-reminder-sla-check` chạy định kỳ mỗi **5 phút** gọi Lambda `task-reminder-sla-monitor` để quét các reminder chưa gửi xong (`CREATING`, `SCHEDULED`, `SCHEDULE_UNKNOWN`, `SENDING`, `PUBLISH_FAILED`) quá hạn `> 5 phút`, đẩy metric `OverdueReminders` / `MaxOverdueMinutes` (namespace `TaskReminder`) lên CloudWatch và gửi email cảnh báo chi tiết qua SNS topic `task-reminder-alert` (đánh dấu `overdueAlertedAt` để mỗi reminder quá hạn chỉ gửi cảnh báo chi tiết đúng 1 lần, tránh spam).
+
+Sáu alarm dưới đây gửi cảnh báo qua `task-reminder-alert` khi vượt ngưỡng (khoảng thời gian thiếu dữ liệu được coi là không vượt ngưỡng):
 
 | Alarm | Điều kiện |
 |---|---|
 | `task-reminder-create-errors` | Lambda Create gặp lỗi thực thi hoặc timeout |
 | `task-reminder-sender-errors` | Lambda Sender gặp lỗi thực thi hoặc timeout |
+| `task-reminder-sla-monitor-errors` | Lambda SLA Monitor gặp lỗi thực thi hoặc timeout |
 | `task-reminder-publish-failures` | Metric Filter đếm log `PublishReminder` có trạng thái `PUBLISH_FAILED` sau khi SDK kết thúc các lần thử |
 | `task-reminder-sns-failures` | SNS ghi nhận `NumberOfNotificationsFailed` trên topic nhắc việc |
+| `task-reminder-overdue-reminders` | Custom metric `TaskReminder/OverdueReminders >= 1` trong chu kỳ 5 phút (reminder quá hạn > 5 phút) |
 
 ### Thử alarm thủ công trên CloudShell
 
 Sau khi xác nhận subscription cảnh báo, chọn **một** lệnh khi alarm tương ứng đang ở `OK`. Mỗi lần chuyển sang `ALARM` sẽ gửi email cảnh báo đến địa chỉ đã đăng ký.
 
 ```bash
-bash tests/test_alarm.sh sender    # Tạo lỗi thực thi Lambda Sender
-bash tests/test_alarm.sh create    # Tạo lỗi thực thi Lambda Create
-bash tests/test_alarm.sh publish   # Mô phỏng trạng thái alarm PublishFailures
-bash tests/test_alarm.sh sns       # Mô phỏng trạng thái alarm giao thư
+bash tests/test_alarm.sh overdue      # Tạo bản ghi quá hạn 10 phút, chạy SLA Monitor gửi email + kích hoạt alarm, rồi tự dọn sạch
+bash tests/test_alarm.sh sla-monitor  # Tạo lỗi thực thi Lambda SLA Monitor
+bash tests/test_alarm.sh sender       # Tạo lỗi thực thi Lambda Sender
+bash tests/test_alarm.sh create       # Tạo lỗi thực thi Lambda Create
+bash tests/test_alarm.sh publish      # Mô phỏng trạng thái alarm PublishFailures
+bash tests/test_alarm.sh sns          # Mô phỏng trạng thái alarm giao thư
 ```
 
-Script dùng region hiện tại của CloudShell. Có thể truyền region ở cuối lệnh, ví dụ `bash tests/test_alarm.sh sender us-west-2`.
+Script dùng region hiện tại của CloudShell. Có thể truyền region ở cuối lệnh, ví dụ `bash tests/test_alarm.sh overdue us-west-2`.
 
-- `sender` và `create` gọi trực tiếp Lambda với event `{}`. Hàm từ chối event trước khi thao tác với reminder. Chờ CloudWatch đánh giá metric `Errors`.
+- `overdue` chèn 1 bản ghi giả lập quá hạn 10 phút vào DynamoDB, gọi trực tiếp `task-reminder-sla-monitor` để xác minh phát hiện quá hạn + gửi email chi tiết qua `task-reminder-alert` + đẩy metric `OverdueReminders=1`, sau đó tự xóa bản ghi giả lập ngay lập tức.
+- `sender`, `create` và `sla-monitor` gọi trực tiếp Lambda để tạo lỗi thực thi và chờ CloudWatch đánh giá metric `Errors`.
 - `publish` và `sns` dùng `SetAlarmState` để thử đường gửi cảnh báo. Hai lệnh này không tạo lỗi SNS hay kiểm tra Metric Filter.
 
 ## API Endpoints chính
