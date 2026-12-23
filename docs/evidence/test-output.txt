@@ -1,0 +1,149 @@
+========================================================================
+TASK REMINDER SCHEDULING SYSTEM - CONSOLIDATED VERIFICATION REPORT
+========================================================================
+Run Timestamp (UTC) : 2026-12-23T15:46:19Z
+Git Branch / Commit : main @ 159fbe7
+AWS Region / Stack  : us-east-1 / task-reminder
+API Endpoint        : https://3vn9ysxqga.execute-api.us-east-1.amazonaws.com
+Scale Config        : count=20, spread=120m, startDelay=2m, sla=300s
+Output File         : docs/evidence/test-output.txt
+
+------------------------------------------------------------------------
+SECTION 1: STATIC SYNTAX CHECK (node --check)
+------------------------------------------------------------------------
+  OK  src/auth/index.mjs
+  OK  src/common/subscription.mjs
+  OK  src/reminder_api/index.mjs
+  OK  src/reminder_sender/index.mjs
+  OK  src/sla_monitor/index.mjs
+  OK  web/app.js
+  OK  web/auth.js
+  OK  web/config.js
+  OK  tests/test_api_concurrency.mjs
+  OK  tests/test_scale_latency.mjs
+SECTION 1 RESULT: PASS
+
+------------------------------------------------------------------------
+SECTION 2: API, DST, IDEMPOTENCY & CONCURRENCY TESTS
+------------------------------------------------------------------------
+Running API, DST & Concurrency Test Suite
+Endpoint: https://3vn9ysxqga.execute-api.us-east-1.amazonaws.com | Region: us-east-1 | Allowed TZs: UTC, America/New_York
+
+      -> DST Spring-Forward rejected (400), Fall-Back resolved to 2027-11-07T05:30:00.000Z (dstAmbiguous=true)
+PASS  Test 1: Validation & DST edge cases (UTC + regional DST only) (2709ms)
+PASS  Test 2: Goi lap tuan tu POST /reminders (Idempotency-Key) (1180ms)
+      -> Summary: 201=1, 200_replay=4, 409_in_progress=0
+PASS  Test 3: Goi dong thoi 5 request POST /reminders cung Idempotency-Key (3280ms)
+      -> Summary: 200_winner=1 (v2), 409_conflict=4, switched_to_America/New_York=v3
+PASS  Test 4: Chinh sua dong thoi 5 request PUT (Optimistic Locking version) (1412ms)
+PASS  Test 5: Huy dong thoi 5 request DELETE & chan thao tac sau CANCELLED (2053ms)
+      -> Summary: sns_published=1, 409_sending=0, 200_skipped=4, attemptCount=1
+PASS  Test 6: Goi dong thoi 5 request POST /send (Chi gui 1 email duy nhat) (3486ms)
+      -> Winner: DELETE (CANCELLED, attemptCount=0), SEND got 409
+PASS  Test 7: Race condition DELETE (Huy) vs POST /send (Gui) cung luc (1201ms)
+
+========================================
+RESULT: 7 PASSED, 0 FAILED
+========================================
+SECTION 2 RESULT: PASS
+
+------------------------------------------------------------------------
+SECTION 3: OVERDUE SLA MONITOR & SNS ALERT TEST
+------------------------------------------------------------------------
+task-reminder-overdue-reminders (us-east-1): OK
+Inserting temporary overdue reminder 9078ad67-a43c-465e-b8bc-d4b0a9482d67 (scheduledAtUtc=2026-12-23T15:36:36.698Z)...
+Invoking task-reminder-sla-monitor...
+{"operation":"SlaMonitor","checkedAt":"2026-12-23T15:46:38.377Z","thresholdMinutes":5,"overdueCount":1,"newlyAlertedCount":1,"maxOverdueMinutes":10,"snsMessageId":"b1eaa015-9dd3-5b66-9b23-c3b072cd9d8e"}
+Cleaning up temporary overdue reminder 9078ad67-a43c-465e-b8bc-d4b0a9482d67...
+Overdue detection + SNS alert succeeded. Wait ~1-5m for task-reminder-overdue-reminders to enter ALARM, then auto-recover to OK.
+Check CloudWatch > Alarms > task-reminder-overdue-reminders > History and the task-reminder-alert inbox.
+SECTION 3 RESULT: PASS
+
+------------------------------------------------------------------------
+SECTION 4: HIGH-VOLUME SCALE & DELIVERY LATENCY VERIFICATION
+------------------------------------------------------------------------
+========================================================================
+HIGH-VOLUME SCALE & DELIVERY LATENCY VERIFICATION
+========================================================================
+Started (UTC)       : 2026-12-23T15:46:40.844Z
+API Endpoint        : https://3vn9ysxqga.execute-api.us-east-1.amazonaws.com
+AWS Region / DST TZ : us-east-1 / America/New_York
+Target Count        : 20 reminders
+Spread Window       : 120 minutes (start delay: 2m)
+SLA Latency Limit   : <= 300 seconds
+Auto Token Refresh  : ENABLED
+
+[PREFLIGHT] SNS Subscription verified: SUBSCRIBED
+[RESUME] Loaded batch 88550998 with 20 reminders from /home/cloudshell-user/.scale-state.json
+
+[PHASE 2] Monitoring delivery of 20 reminders...
+  Last scheduled (UTC) : 2026-12-23T15:57:32.000Z
+  Verification deadline: 2026-12-23T16:03:32.000Z
+  [POLL 2026-12-23T15:46:45.239Z] published=18/20 | pending=2 | failed=0 | window_left=10.8m
+  [POLL 2026-12-23T15:47:46.958Z] published=18/20 | pending=2 | failed=0 | window_left=9.8m
+  [POLL 2026-12-23T15:48:49.798Z] published=18/20 | pending=2 | failed=0 | window_left=8.7m
+  [POLL 2026-12-23T15:49:51.798Z] published=18/20 | pending=2 | failed=0 | window_left=7.7m
+  [POLL 2026-12-23T15:50:53.477Z] published=18/20 | pending=2 | failed=0 | window_left=6.6m
+  [POLL 2026-12-23T15:51:39.838Z] published=19/20 | pending=1 | failed=0 | window_left=5.9m
+  [POLL 2026-12-23T15:52:42.120Z] published=19/20 | pending=1 | failed=0 | window_left=4.8m
+  [POLL 2026-12-23T15:53:42.976Z] published=19/20 | pending=1 | failed=0 | window_left=3.8m
+  [POLL 2026-12-23T15:54:44.055Z] published=19/20 | pending=1 | failed=0 | window_left=2.8m
+  [POLL 2026-12-23T15:55:45.036Z] published=19/20 | pending=1 | failed=0 | window_left=1.8m
+  [POLL 2026-12-23T15:56:45.916Z] published=19/20 | pending=1 | failed=0 | window_left=0.8m
+  [POLL 2026-12-23T15:57:46.915Z] published=19/20 | pending=1 | failed=0 | window_left=0.0m
+  [POLL 2026-12-23T15:58:32.616Z] published=20/20 | pending=0 | failed=0 | window_left=0.0m
+
+[PHASE 3] Final verification & exactly-once audit...
+
+----------------------------------------------------------------------------------------------------------------------------------
+#   | Reminder ID                          | TZ               | Scheduled (UTC)      | Published (UTC)          |  Lat(s) | Att | Status     | OnTime
+----------------------------------------------------------------------------------------------------------------------------------
+  1 | ffa41a88-3a95-52f8-a31f-62b2d2e7651e | UTC              | 2026-12-23T13:57:32Z | 2026-12-23T13:57:33.995Z |    2.00 |   1 | PUBLISHED  | YES
+  2 | 8340d673-37b8-5495-a8be-01414f292a4a | America/New_York | 2026-12-23T14:03:51Z | 2026-12-23T14:04:17.088Z |   26.09 |   1 | PUBLISHED  | YES
+  3 | 2a63edce-eb1c-5148-a378-19c011eaeb06 | UTC              | 2026-12-23T14:10:10Z | 2026-12-23T14:10:17.625Z |    7.63 |   1 | PUBLISHED  | YES
+  4 | 91b7e246-bdac-5a78-8e48-05d88b69fa87 | America/New_York | 2026-12-23T14:16:29Z | 2026-12-23T14:17:14.280Z |   45.28 |   1 | PUBLISHED  | YES
+  5 | 6e65daab-b55c-5fa4-b01e-936ae8612589 | UTC              | 2026-12-23T14:22:48Z | 2026-12-23T14:23:32.434Z |   44.43 |   1 | PUBLISHED  | YES
+  6 | 1eea2aa4-c4a0-555d-9d3a-f45be9080e0c | America/New_York | 2026-12-23T14:29:07Z | 2026-12-23T14:29:55.472Z |   48.47 |   1 | PUBLISHED  | YES
+  7 | 8c0d71dc-7c7e-5d07-8dfb-71d69fdb989a | UTC              | 2026-12-23T14:35:26Z | 2026-12-23T14:36:03.452Z |   37.45 |   1 | PUBLISHED  | YES
+  8 | 3209cc62-b604-56d6-b302-3302f7e33ebc | America/New_York | 2026-12-23T14:41:45Z | 2026-12-23T14:42:15.404Z |   30.40 |   1 | PUBLISHED  | YES
+  9 | 37bb4b10-0003-5110-8741-34459f0db8de | UTC              | 2026-12-23T14:48:04Z | 2026-12-23T14:48:26.615Z |   22.61 |   1 | PUBLISHED  | YES
+ 10 | e93a3460-b40b-5f21-865d-c1ecc5749073 | America/New_York | 2026-12-23T14:54:23Z | 2026-12-23T14:54:50.302Z |   27.30 |   1 | PUBLISHED  | YES
+ 11 | ce0efed7-d30a-59de-b2a5-b9a7799c0741 | UTC              | 2026-12-23T15:00:42Z | 2026-12-23T15:01:09.238Z |   27.24 |   1 | PUBLISHED  | YES
+ 12 | bed681a0-2873-520e-b4f6-16fedf77e4e5 | America/New_York | 2026-12-23T15:07:01Z | 2026-12-23T15:07:44.501Z |   43.50 |   1 | PUBLISHED  | YES
+ 13 | 858bc70f-e8ee-5031-a85c-9488bd51a41a | UTC              | 2026-12-23T15:13:20Z | 2026-12-23T15:13:39.414Z |   19.41 |   1 | PUBLISHED  | YES
+ 14 | 22d81f5d-1c82-5d97-8e8a-3644fe60ada8 | America/New_York | 2026-12-23T15:19:39Z | 2026-12-23T15:20:07.350Z |   28.35 |   1 | PUBLISHED  | YES
+ 15 | 53660ad8-f75e-57f8-a3be-ca35c6a146a2 | UTC              | 2026-12-23T15:25:58Z | 2026-12-23T15:26:48.082Z |   50.08 |   1 | PUBLISHED  | YES
+ 16 | d2e46461-a7cd-5cca-a656-8eed66787f2b | America/New_York | 2026-12-23T15:32:17Z | 2026-12-23T15:32:20.100Z |    3.10 |   1 | PUBLISHED  | YES
+ 17 | ce47ebc1-3ab9-5985-944c-44f115eb0ebd | UTC              | 2026-12-23T15:38:36Z | 2026-12-23T15:38:47.427Z |   11.43 |   1 | PUBLISHED  | YES
+ 18 | 9c3a9fd7-0bf4-522d-9ab3-fc7c31d85d24 | America/New_York | 2026-12-23T15:44:55Z | 2026-12-23T15:45:40.408Z |   45.41 |   1 | PUBLISHED  | YES
+ 19 | 0f73dbbe-01c0-5821-8b5f-8f52a4299fb8 | UTC              | 2026-12-23T15:51:14Z | 2026-12-23T15:51:25.145Z |   11.14 |   1 | PUBLISHED  | YES
+ 20 | 7abb60d0-83be-52ab-a327-9d1ac441399e | America/New_York | 2026-12-23T15:57:32Z | 2026-12-23T15:58:17.399Z |   45.40 |   1 | PUBLISHED  | YES
+----------------------------------------------------------------------------------------------------------------------------------
+
+DELIVERY LATENCY STATISTICS (Scheduled UTC -> SNS Published UTC)
+  Total Scheduled       : 20
+  Delivered (PUBLISHED) : 20/20
+  Exactly-Once Verified : 20/20 (unique snsMessageIds=20, duplicateGuard=PASS)
+  On-Time (<= 300s SLA)  : 20/20
+  Min Latency           : 2.00 s (1995 ms)
+  P50 (Median) Latency  : 27.30 s (27302 ms)
+  Average Latency       : 28.84 s (28837 ms)
+  P95 Latency           : 48.47 s (48472 ms)
+  Max Latency           : 50.08 s (50082 ms)
+  Note                  : Measured latency covers EventBridge Scheduler trigger -> Lambda sender -> Amazon SNS publish.
+                          End-to-end inbox receipt adds SNS -> SMTP/Gmail transit (typically +2s to +15s; cross-check email headers).
+
+========================================================================
+SCALE VERIFICATION RESULT: PASS (20/20 delivered exactly once on time)
+========================================================================
+SECTION 4 RESULT: PASS
+
+========================================================================
+OVERALL VERIFICATION SUMMARY
+========================================================================
+  Section 1 (Syntax Check)                 : PASS
+  Section 2 (API / DST / Concurrency)      : PASS
+  Section 3 (Overdue SLA Monitor & Alert)  : PASS
+  Section 4 (Scale >=20 & Latency Audit)   : PASS
+  Completed (UTC)                          : 2026-12-23T15:58:39Z
+========================================================================
