@@ -83,6 +83,17 @@ Script dùng region hiện tại của CloudShell. Có thể truyền region ở
 - `sender`, `create` và `sla-monitor` gọi trực tiếp Lambda để tạo lỗi thực thi và chờ CloudWatch đánh giá metric `Errors`.
 - `publish` và `sns` dùng `SetAlarmState` để thử đường gửi cảnh báo. Hai lệnh này không tạo lỗi SNS hay kiểm tra Metric Filter.
 
+## Kiểm thử tải cao (≥ 20 reminders) & xuất 1 file output kiểm thử đầy đủ
+
+Để chạy toàn bộ các bộ kiểm thử (kiểm tra cú pháp, API/DST/idempotency/concurrency, phát hiện quá hạn SLA Monitor, và kiểm thử tải cao 20 reminders trải đều nhiều giờ kèm thống kê độ trễ giao hàng) và xuất ra **duy nhất 1 file output** `docs/evidence/test-output.txt`:
+
+```bash
+bash tests/run_full_verification.sh --count 20 --spread-minutes 120 --output docs/evidence/test-output.txt
+```
+
+- Script tự đăng nhập Cognito (`cicd-test-user`), tự làm mới `AccessToken` bằng `RefreshToken` cho các phiên chạy kéo dài > 1 giờ, che toàn bộ token/mật khẩu (`[REDACTED]`), và lưu trạng thái vào `/tmp/` để hỗ trợ `--resume <state-file>` nếu CloudShell bị ngắt kết nối giữa chừng.
+- Có thể điều chỉnh khung thời gian bằng `--spread-minutes` (mặc định `120` phút = 2 giờ) hoặc chạy riêng bài test scale bằng `tests/test_scale_latency.mjs`.
+
 ## API Endpoints chính
 
 | Method | Endpoint | Chức năng |
