@@ -6,7 +6,7 @@ set -euo pipefail
 export AWS_PAGER=''
 REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
 STACK="task-reminder"
-OUTPUT_FILE="docs/evidence/test-output.txt"
+OUTPUT_FILE="docs/test-outputs/test-output.txt"
 COUNT=20
 SPREAD_MINUTES=120
 START_DELAY_MINUTES=2

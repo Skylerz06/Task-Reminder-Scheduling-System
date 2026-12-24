@@ -6,7 +6,7 @@ Git Branch / Commit : main @ 159fbe7
 AWS Region / Stack  : us-east-1 / task-reminder
 API Endpoint        : https://3vn9ysxqga.execute-api.us-east-1.amazonaws.com
 Scale Config        : count=20, spread=120m, startDelay=2m, sla=300s
-Output File         : docs/evidence/test-output.txt
+Output File         : docs/test-outputs/test-output.txt
 
 ------------------------------------------------------------------------
 SECTION 1: STATIC SYNTAX CHECK (node --check)
